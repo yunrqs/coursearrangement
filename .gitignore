@@ -1,0 +1,13 @@
+﻿node_modules/
+dist/
+dist-ssr/
+.vite/
+*.log
+npm-debug.log*
+.env.local
+.env.*.local
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+.history/
