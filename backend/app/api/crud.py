@@ -16,8 +16,9 @@ def create_crud_router(
     update_schema,
     prefix: str,
     tag: str,
+    dependencies: list | None = None,
 ) -> APIRouter:
-    router = APIRouter(prefix=prefix, tags=[tag])
+    router = APIRouter(prefix=prefix, tags=[tag], dependencies=dependencies or [])
 
     @router.get("", response_model=list[read_schema])
     def list_items(db: Session = Depends(get_db)):

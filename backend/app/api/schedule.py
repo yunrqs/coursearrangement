@@ -4,6 +4,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.security import get_current_user
 from app.models import Course, Class, Classroom, TimeSlot, Schedule, ScheduleItem
 from app.schemas import ScheduleGenerateRequest, ScheduleRead
 from app.algorithm.scheduler import (
@@ -13,7 +14,7 @@ from app.algorithm.scheduler import (
     SlotInput,
 )
 
-router = APIRouter(prefix="/schedule", tags=["排课"])
+router = APIRouter(prefix="/schedule", tags=["排课"], dependencies=[Depends(get_current_user)])
 
 
 @router.post("/generate", response_model=ScheduleRead)

@@ -8,6 +8,12 @@ class TeacherBase(BaseModel):
     name: str
     code: str
     title: str | None = None
+    user_id: int | None = None
+    max_day_hours: int | None = None
+    max_week_hours: int | None = None
+    forbidden_time_slots: str | None = None  # JSON 数组字符串
+    campus_id: int | None = None
+    college_id: int | None = None
 
 
 class TeacherCreate(TeacherBase):
@@ -21,7 +27,6 @@ class TeacherUpdate(TeacherBase):
 class TeacherRead(TeacherBase):
     model_config = ConfigDict(from_attributes=True)
     id: int
-    user_id: int | None = None
 
 
 # ------------------------- 班级 -------------------------
@@ -30,6 +35,11 @@ class ClassBase(BaseModel):
     name: str
     code: str
     student_count: int = 0
+    forbidden_time_slots: str | None = None
+    campus_id: int | None = None
+    college_id: int | None = None
+    stage_id: int | None = None
+    grade_id: int | None = None
 
 
 class ClassCreate(ClassBase):
@@ -52,6 +62,10 @@ class ClassroomBase(BaseModel):
     code: str
     capacity: int = 0
     room_type: str = "普通"
+    building: str | None = None
+    floor_no: str | None = None
+    campus_id: int | None = None
+    college_id: int | None = None
 
 
 class ClassroomCreate(ClassroomBase):
@@ -76,6 +90,16 @@ class CourseBase(BaseModel):
     class_id: int
     weekly_hours: int = 2
     need_room_type: str | None = None
+    term: str | None = None
+    priority_level: int = 0
+    need_continuous: bool = False
+    continuous_size: int = 2
+    need_fixed_time: bool = False
+    fixed_weekday: int | None = None
+    fixed_period: int | None = None
+    need_fixed_room: bool = False
+    fixed_room_id: int | None = None
+    allow_conflict: bool = False
 
 
 class CourseCreate(CourseBase):

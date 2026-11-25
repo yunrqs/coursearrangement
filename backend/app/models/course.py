@@ -1,11 +1,14 @@
-from sqlalchemy import String, Integer, ForeignKey
+from sqlalchemy import String, Integer, ForeignKey, Boolean
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
 
 
 class Course(Base):
-    """课程：一个待排课的教学任务（课程 + 教师 + 班级 + 周学时）。"""
+    """课程：一个待排课的教学任务（课程 + 教师 + 班级 + 周学时 + 约束）。
+
+    复用为「排课任务」：算法约束（固定时间、连堂、禁排、优先级等）直接承载在本表。
+    """
 
     __tablename__ = "courses"
 
@@ -16,3 +19,24 @@ class Course(Base):
     class_id: Mapped[int] = mapped_column(ForeignKey("classes.id"), nullable=False)
     weekly_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=2)  # 每周学时（需安排的节数）
     need_room_type: Mapped[str | None] = mapped_column(String(20))  # 需要的教室类型，空则不限制
+
+    # 学期隔离（FR-3.3），如 "2025-2026-1"
+    term: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # 优先级（FR-3.6），数值越大越优先，默认 0
+    priority_level: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    # 连堂约束（H7）：need_continuous 是否连排，continuous_size 连排节数
+    need_continuous: Mapped[bool] = mapped_column(Boolean, default=False)
+    continuous_size: Mapped[int] = mapped_column(Integer, default=2)
+
+    # 固定时间约束（H6）
+    need_fixed_time: Mapped[bool] = mapped_column(Boolean, default=False)
+    fixed_weekday: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 1=周一 ... 7=周日
+    fixed_period: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 固定起始节次
+
+    # 固定教室约束
+    need_fixed_room: Mapped[bool] = mapped_column(Boolean, default=False)
+    fixed_room_id: Mapped[int | None] = mapped_column(ForeignKey("classrooms.id"), nullable=True)
+
+    # 是否允许冲突（特殊课程可放开硬约束，默认不允许）
+    allow_conflict: Mapped[bool] = mapped_column(Boolean, default=False)

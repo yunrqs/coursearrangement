@@ -13,5 +13,9 @@ class Settings(BaseSettings):
     sa_cooling_rate: float = 0.98
     sa_max_iterations: int = 5000
 
+    # 认证（生产环境务必通过环境变量覆盖为随机强密钥）
+    secret_key: str = "dev-only-secret-key-0123456789-abcdefghijklmnop"
+    access_token_expire_minutes: int = 720
+
 
 settings = Settings()
