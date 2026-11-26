@@ -3,7 +3,7 @@ from app.models.user import User
 from app.models.entity import Teacher, Class, Classroom
 from app.models.course import Course
 from app.models.timeslot import TimeSlot
-from app.models.schedule import Schedule, ScheduleItem
+from app.models.schedule import Schedule, ScheduleItem, ScheduleRunLog, ScheduleAdjustLog
 from app.models.organization import Campus, College, Stage, Grade
 from app.models.config import SystemConfig
 from app.models.rbac import (
@@ -24,6 +24,8 @@ __all__ = [
     "TimeSlot",
     "Schedule",
     "ScheduleItem",
+    "ScheduleRunLog",
+    "ScheduleAdjustLog",
     "Campus",
     "College",
     "Stage",

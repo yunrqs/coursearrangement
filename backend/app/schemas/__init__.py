@@ -13,7 +13,21 @@ from app.schemas.entity import (
     CourseRead,
     CourseUpdate,
 )
-from app.schemas.schedule import ScheduleGenerateRequest, ScheduleItemRead, ScheduleRead
+from app.schemas.schedule import (
+    ScheduleGenerateRequest,
+    ScheduleItemRead,
+    ScheduleRead,
+    ScheduleItemDetailRead,
+    UnscheduledReason,
+    ScheduleSummary,
+    ScheduleGenerateResponse,
+    ScheduleRunLogRead,
+    ScheduleItemAdjustRequest,
+    ConflictCheckRequest,
+    ConflictItem,
+    ConflictCheckResponse,
+    ScheduleAdjustLogRead,
+)
 from app.schemas.timeslot import TimeSlotCreate, TimeSlotRead, TimeSlotUpdate
 from app.schemas.organization import (
     CampusCreate,
@@ -57,6 +71,10 @@ __all__ = [
     "ClassroomCreate", "ClassroomRead", "ClassroomUpdate",
     "CourseCreate", "CourseRead", "CourseUpdate",
     "ScheduleGenerateRequest", "ScheduleItemRead", "ScheduleRead",
+    "ScheduleItemDetailRead", "UnscheduledReason", "ScheduleSummary",
+    "ScheduleGenerateResponse", "ScheduleRunLogRead",
+    "ScheduleItemAdjustRequest", "ConflictCheckRequest", "ConflictItem",
+    "ConflictCheckResponse", "ScheduleAdjustLogRead",
     "TimeSlotCreate", "TimeSlotRead", "TimeSlotUpdate",
     "CampusCreate", "CampusRead", "CampusUpdate",
     "CollegeCreate", "CollegeRead", "CollegeUpdate",

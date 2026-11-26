@@ -11,6 +11,7 @@ from app.api.organization import campus_router, college_router, stage_router, gr
 from app.api.timeslots import timeslot_router
 from app.api.config import router as config_router
 from app.api.courses import router as courses_router
+from app.api.stats import stats_router, free_router
 
 app = FastAPI(title=settings.app_name)
 
@@ -32,6 +33,8 @@ _routers = [
     config_router,
     courses_router,
     schedule_router,
+    stats_router,
+    free_router,
 ]
 for r in _routers:
     app.include_router(r, prefix="/api")

@@ -5,8 +5,16 @@ from pydantic import BaseModel, ConfigDict
 
 
 class ScheduleGenerateRequest(BaseModel):
-    """触发自动排课的请求（目前无额外参数，算法参数走默认配置）。"""
+    """触发自动排课的请求。
+
+    可携带算法参数与学期过滤；缺省时算法参数走 settings 默认值。
+    """
+
     name: str = "自动排课方案"
+    term: str | None = None  # 按学期隔离（FR-3.3），缺省排全部学期
+    initial_temp: float | None = None
+    cooling_rate: float | None = None
+    max_iterations: int | None = None
 
 
 class ScheduleRead(BaseModel):
@@ -25,3 +33,98 @@ class ScheduleItemRead(BaseModel):
     course_id: int
     timeslot_id: int
     classroom_id: int
+
+
+class ScheduleItemDetailRead(BaseModel):
+    """排课条目详情：附带课程/教师/班级/时间段/教室名称，供前端课表网格直接展示。"""
+
+    id: int
+    schedule_id: int
+    course_id: int
+    course_name: str
+    course_code: str
+    teacher_id: int
+    teacher_name: str
+    class_id: int
+    class_name: str
+    timeslot_id: int
+    day_of_week: int
+    start_period: int
+    end_period: int
+    classroom_id: int
+    classroom_name: str
+    room_type: str | None = None
+
+
+class UnscheduledReason(BaseModel):
+    course_id: int
+    reason: str
+
+
+class ScheduleSummary(BaseModel):
+    """排课结果摘要（FR-8.4）。"""
+
+    total_tasks: int
+    scheduled: int
+    conflicts: int
+    unscheduled: int
+    success_rate: float
+    unscheduled_reasons: list[UnscheduledReason]
+    best_cost: float
+
+
+class ScheduleGenerateResponse(BaseModel):
+    schedule: ScheduleRead
+    summary: ScheduleSummary
+
+
+class ScheduleRunLogRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    batch: str
+    schedule_id: int | None
+    params: str
+    summary: str
+    duration_ms: int
+    created_at: datetime
+
+
+class ScheduleItemAdjustRequest(BaseModel):
+    """调课：修改某条目的时间段或教室。"""
+
+    timeslot_id: int | None = None
+    classroom_id: int | None = None
+
+
+class ConflictCheckRequest(BaseModel):
+    """冲突检测：假设把某课程排到某 (时间段, 教室)，检测是否冲突。"""
+
+    schedule_id: int
+    course_id: int
+    timeslot_id: int
+    classroom_id: int
+
+
+class ConflictItem(BaseModel):
+    type: str  # 冲突类型编码，如 TEACHER_CONFLICT
+    message: str  # 冲突描述
+
+
+class ConflictCheckResponse(BaseModel):
+    has_conflict: bool
+    conflicts: list[ConflictItem]
+
+
+class ScheduleAdjustLogRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    schedule_item_id: int
+    schedule_id: int
+    course_id: int
+    before_timeslot_id: int | None
+    before_classroom_id: int | None
+    after_timeslot_id: int | None
+    after_classroom_id: int | None
+    operator_id: int | None
+    operator_name: str | None
+    created_at: datetime
