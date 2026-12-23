@@ -1,27 +1,25 @@
 <template>
-  <CrudPage title="学院" :api="collegeApi" :columns="columns" :fields="fields" search-key="学院名称" />
+  <CrudPage
+    title="学院"
+    :api="collegeApi"
+    :columns="columns"
+    :fields="fields"
+    search-key="学院名称/编号"
+    perm="org:manage"
+  />
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
 import CrudPage from '@/components/CrudPage.vue'
-import { collegeApi, campusApi } from '@/api/org'
-
-const campuses = ref([])
-const campusName = (id) => campuses.value.find((c) => c.id === id)?.name || '-'
-const campusOptions = () => campuses.value.map((c) => ({ value: c.id, label: c.name }))
+import { collegeApi } from '@/api/org'
 
 const columns = [
   { prop: 'id', label: 'ID', width: 80 },
-  { prop: 'name', label: '学院名称' },
-  { prop: 'campusId', label: '所属校区', formatter: (row) => campusName(row.campusId) }
+  { prop: 'code', label: '学院编号', width: 140 },
+  { prop: 'name', label: '学院名称', width: 180 }
 ]
 const fields = [
-  { prop: 'name', label: '学院名称', type: 'input' },
-  { prop: 'campusId', label: '所属校区', type: 'select', options: campusOptions }
+  { prop: 'code', label: '学院编号', type: 'input' },
+  { prop: 'name', label: '学院名称', type: 'input' }
 ]
-
-onMounted(async () => {
-  campuses.value = await campusApi.list({ all: 1 })
-})
 </script>

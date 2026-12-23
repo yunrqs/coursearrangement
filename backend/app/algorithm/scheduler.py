@@ -236,26 +236,35 @@ class SimulatedAnnealingScheduler:
     def _find_continuous_block(self, course: CourseInput) -> list[list[SlotInput]]:
         """为连堂课程寻找所有可行的连续时间段块。
 
-        返回若干块，每块为连续的 len == weekly_hours 个 slot（同一天、节次紧邻）。
+        返回若干块，每块要么是「单个时段本身已覆盖 weekly_hours 节」（如 3 节连堂
+        落在 3-5 节的时段），要么是节次首尾相接的多个时段。
         """
         slots = self._feasible_slots(course)
+        need = course.weekly_hours
+        blocks: list[list[SlotInput]] = []
+
+        # 情况一：单个时段跨度已满足周节数，直接作为一块
+        exact = [s for s in slots if s.end_period - s.start_period + 1 == need]
+        covered = exact or [s for s in slots if s.end_period - s.start_period + 1 > need]
+        blocks.extend([[s] for s in covered])
+
+        # 情况二：多个相邻时段拼成所需节数
         by_day: dict[int, list[SlotInput]] = {}
         for s in slots:
             by_day.setdefault(s.day_of_week, []).append(s)
 
-        blocks: list[list[SlotInput]] = []
-        need = course.weekly_hours
         for day, day_slots in by_day.items():
-            day_slots.sort(key=lambda s: s.start_period)
+            day_slots.sort(key=lambda s: (s.start_period, s.end_period))
             for i in range(len(day_slots)):
                 block = [day_slots[i]]
                 for j in range(i + 1, len(day_slots)):
                     prev = block[-1]
                     cur = day_slots[j]
-                    if cur.start_period == prev.end_period + 1:
-                        block.append(cur)
-                    else:
+                    if cur.start_period <= prev.end_period:
+                        continue  # 与已选时段重叠，跳过而不是中断
+                    if cur.start_period != prev.end_period + 1:
                         break
+                    block.append(cur)
                     if len(block) == need:
                         break
                 if len(block) == need:
@@ -485,6 +494,8 @@ class SimulatedAnnealingScheduler:
             idx_by_course.setdefault(l.course_id, []).append(i)
 
         course_ids = list(idx_by_course.keys())
+        if not course_ids:
+            return new
         course_id = self.random.choice(course_ids)
         course = self._course_by_id[course_id]
         idxs = idx_by_course[course_id]
@@ -494,6 +505,8 @@ class SimulatedAnnealingScheduler:
 
         if course.need_fixed_time:
             rooms = self._feasible_rooms(course)
+            if not rooms:
+                return new
             for i in idxs:
                 new[i].room_id = self.random.choice(rooms).room_id
             return new
@@ -501,11 +514,15 @@ class SimulatedAnnealingScheduler:
         if course.need_continuous:
             if self.random.random() < 0.5:
                 blocks = self._find_continuous_block(course)
+                if not blocks:
+                    return new
                 block = self.random.choice(blocks)
                 for i, slot in zip(idxs, block):
                     new[i].slot_id = slot.slot_id
             else:
                 rooms = self._feasible_rooms(course)
+                if not rooms:
+                    return new
                 room = self.random.choice(rooms)
                 for i in idxs:
                     new[i].room_id = room.room_id
@@ -515,9 +532,13 @@ class SimulatedAnnealingScheduler:
         idx = self.random.choice(idxs)
         if self.random.random() < 0.5:
             feasible = self._feasible_slots(course)
+            if not feasible:
+                return new
             new[idx].slot_id = self.random.choice(feasible).slot_id
         else:
             rooms = self._feasible_rooms(course)
+            if not rooms:
+                return new
             new[idx].room_id = self.random.choice(rooms).room_id
         return new
 
@@ -567,12 +588,17 @@ class SimulatedAnnealingScheduler:
 
         scheduled = 0
         conflicts = 0
+        tasks: list[dict] = [
+            {"course_id": cid, "status": reason} for cid, reason in self._unschedulable.items()
+        ]
         for course in self._schedulable_courses:
             if course_hard.get(course.course_id, 0) > 0:
                 conflicts += 1
                 unscheduled.append({"course_id": course.course_id, "reason": "CONFLICT"})
+                tasks.append({"course_id": course.course_id, "status": "CONFLICT"})
             else:
                 scheduled += 1
+                tasks.append({"course_id": course.course_id, "status": "SCHEDULED"})
 
         success_rate = round(scheduled / total, 4) if total else 0.0
         return {
@@ -583,4 +609,5 @@ class SimulatedAnnealingScheduler:
             "success_rate": success_rate,
             "unscheduled_reasons": unscheduled,
             "best_cost": round(self.best_cost, 2),
+            "tasks": tasks,
         }

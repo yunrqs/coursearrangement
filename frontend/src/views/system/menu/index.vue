@@ -3,15 +3,17 @@
     <el-card>
       <div class="table-toolbar">
         <el-button type="primary" :icon="Plus" @click="openAdd">新增菜单</el-button>
+        <span class="tip">目录与菜单同为 menu 类型，有子节点时前端按目录渲染</span>
       </div>
-      <el-table v-loading="loading" :data="menus" row-key="id" border default-expand-all :tree-props="{ children: 'children' }">
+      <el-table v-loading="loading" :data="menuTree" row-key="id" border default-expand-all :tree-props="{ children: 'children' }">
         <el-table-column prop="name" label="名称" width="180" />
-        <el-table-column prop="icon" label="图标" width="120" />
-        <el-table-column prop="path" label="路由路径" width="180" />
-        <el-table-column prop="component" label="组件" show-overflow-tooltip />
-        <el-table-column label="类型" width="100">
+        <el-table-column prop="code" label="标识" width="160" />
+        <el-table-column prop="icon" label="图标" width="110" />
+        <el-table-column prop="routePath" label="路由路径" width="170" />
+        <el-table-column prop="componentPath" label="组件" show-overflow-tooltip />
+        <el-table-column label="类型" width="90">
           <template #default="{ row }">
-            <el-tag size="small" :type="typeTag(row.type)">{{ typeText(row.type) }}</el-tag>
+            <el-tag size="small" :type="row.type === 'button' ? 'warning' : 'success'">{{ row.type === 'button' ? '按钮' : '菜单' }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="操作" width="160" fixed="right">
@@ -23,7 +25,7 @@
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="form.id ? '编辑菜单' : '新增菜单'" width="520px">
+    <el-dialog v-model="dialogVisible" :title="form.id ? '编辑菜单' : '新增菜单'" width="540px" @closed="resetForm">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="100px">
         <el-form-item label="父级菜单" prop="parentId">
           <el-select v-model="form.parentId" clearable placeholder="不选则为顶级" style="width: 100%">
@@ -31,18 +33,21 @@
           </el-select>
         </el-form-item>
         <el-form-item label="名称" prop="name"><el-input v-model="form.name" /></el-form-item>
+        <el-form-item label="标识" prop="code"><el-input v-model="form.code" placeholder="如 system-user" /></el-form-item>
         <el-form-item label="类型" prop="type">
           <el-radio-group v-model="form.type">
-            <el-radio :value="1">目录</el-radio>
-            <el-radio :value="2">菜单</el-radio>
-            <el-radio :value="3">按钮</el-radio>
+            <el-radio value="menu">菜单/目录</el-radio>
+            <el-radio value="button">按钮</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="路由路径" prop="path"><el-input v-model="form.path" placeholder="如 /system/user" /></el-form-item>
-        <el-form-item label="组件路径" prop="component"><el-input v-model="form.component" placeholder="如 system/user/index" /></el-form-item>
+        <el-form-item label="路由路径" prop="routePath"><el-input v-model="form.routePath" placeholder="如 /system/user" /></el-form-item>
+        <el-form-item label="组件路径" prop="componentPath"><el-input v-model="form.componentPath" placeholder="如 system/user/index" /></el-form-item>
         <el-form-item label="图标" prop="icon"><el-input v-model="form.icon" placeholder="Element 图标名" /></el-form-item>
-        <el-form-item label="权限标识" prop="permission"><el-input v-model="form.permission" /></el-form-item>
-        <el-form-item label="排序" prop="sort"><el-input-number v-model="form.sort" :min="0" /></el-form-item>
+        <el-form-item label="功能点编码" prop="permissionCode"><el-input v-model="form.permissionCode" placeholder="如 system:user:manage" /></el-form-item>
+        <el-form-item label="排序" prop="sortNo"><el-input-number v-model="form.sortNo" :min="0" /></el-form-item>
+        <el-form-item label="隐藏">
+          <el-switch v-model="form.isHidden" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -57,38 +62,31 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { menuApi } from '@/api/system'
+import { toList, buildTree } from '@/api/helper'
 
 const loading = ref(false)
 const saving = ref(false)
 const menus = ref([])
+const menuTree = ref([])
 const dialogVisible = ref(false)
 const formRef = ref()
 
-const form = reactive({ parentId: null, name: '', type: 2, path: '', component: '', icon: '', permission: '', sort: 0 })
+const flatMenus = computed(() => menus.value.filter((m) => m.type !== 'button'))
+const emptyForm = () => ({
+  parentId: null, name: '', code: '', type: 'menu', routePath: '',
+  componentPath: '', icon: '', permissionCode: '', sortNo: 0, isHidden: false
+})
+const form = reactive(emptyForm())
 const rules = {
   name: [{ required: true, message: '请输入名称', trigger: 'blur' }],
-  type: [{ required: true, message: '请选择类型', trigger: 'change' }]
+  code: [{ required: true, message: '请输入标识', trigger: 'blur' }]
 }
-
-const typeText = (t) => ({ 1: '目录', 2: '菜单', 3: '按钮' }[t] || '-')
-const typeTag = (t) => ({ 1: 'warning', 2: 'success', 3: 'info' }[t] || '')
-
-const flatMenus = computed(() => {
-  const arr = []
-  const walk = (list) => {
-    list.forEach((m) => {
-      arr.push({ id: m.id, name: m.name })
-      walk(m.children || [])
-    })
-  }
-  walk(menus.value)
-  return arr
-})
 
 async function load() {
   loading.value = true
   try {
-    menus.value = await menuApi.list({ all: 1 })
+    menus.value = toList(await menuApi.list())
+    menuTree.value = buildTree(menus.value)
   } finally {
     loading.value = false
   }
@@ -96,25 +94,53 @@ async function load() {
 
 function openAdd() {
   Object.keys(form).forEach((k) => delete form[k])
-  Object.assign(form, { parentId: null, name: '', type: 2, path: '', component: '', icon: '', permission: '', sort: 0 })
+  Object.assign(form, emptyForm())
   dialogVisible.value = true
 }
 
 function openEdit(row) {
   Object.keys(form).forEach((k) => delete form[k])
-  Object.assign(form, { parentId: row.parentId || null, name: row.name, type: row.type, path: row.path, component: row.component, icon: row.icon, permission: row.permission, sort: row.sort || 0, id: row.id })
+  Object.assign(form, emptyForm(), {
+    parentId: row.parentId || null,
+    name: row.name,
+    code: row.code,
+    type: row.type || 'menu',
+    routePath: row.routePath || '',
+    componentPath: row.componentPath || '',
+    icon: row.icon || '',
+    permissionCode: row.permissionCode || '',
+    sortNo: row.sortNo || 0,
+    isHidden: !!row.isHidden,
+    id: row.id
+  })
   dialogVisible.value = true
+}
+
+function resetForm() {
+  formRef.value?.clearValidate()
 }
 
 async function submit() {
   await formRef.value.validate()
   saving.value = true
   try {
+    const payload = {
+      parentId: form.parentId || null,
+      name: form.name,
+      code: form.code,
+      type: form.type,
+      routePath: form.routePath || null,
+      componentPath: form.componentPath || null,
+      icon: form.icon || null,
+      permissionCode: form.permissionCode || null,
+      sortNo: form.sortNo || 0,
+      isHidden: !!form.isHidden
+    }
     if (form.id) {
-      await menuApi.update(form.id, { ...form })
+      await menuApi.update(form.id, payload)
       ElMessage.success('修改成功')
     } else {
-      await menuApi.create({ ...form })
+      await menuApi.create(payload)
       ElMessage.success('新增成功')
     }
     dialogVisible.value = false
@@ -125,10 +151,6 @@ async function submit() {
 }
 
 async function onRemove(row) {
-  if (row.children && row.children.length) {
-    ElMessage.warning('请先删除子菜单')
-    return
-  }
   await ElMessageBox.confirm(`确认删除菜单「${row.name}」？`, '提示', { type: 'warning' })
   await menuApi.remove(row.id)
   ElMessage.success('删除成功')
@@ -137,3 +159,11 @@ async function onRemove(row) {
 
 onMounted(load)
 </script>
+
+<style scoped>
+.tip {
+  color: #909399;
+  font-size: 13px;
+  margin-left: 8px;
+}
+</style>

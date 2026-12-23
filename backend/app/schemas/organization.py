@@ -26,7 +26,6 @@ class CampusRead(CampusBase):
 class CollegeBase(BaseModel):
     code: str
     name: str
-    campus_id: int | None = None
     sort_no: int = 0
     status: int = 1
 
@@ -67,8 +66,6 @@ class StageRead(StageBase):
 class GradeBase(BaseModel):
     code: str
     name: str
-    stage_id: int | None = None
-    campus_id: int | None = None
     entry_year: int | None = None
     status: int = 1
 

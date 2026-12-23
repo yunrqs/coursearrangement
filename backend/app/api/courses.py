@@ -1,4 +1,7 @@
-"""课程计划接口：筛选、Excel 导入/导出、删除引用校验（FR-3）。"""
+"""课程计划（配课）接口：筛选、Excel 导入/导出、删除引用校验（FR-3）。
+
+课程即「班级—科目—教师—周节数—连堂规则」绑定成的排课单位。
+"""
 from io import BytesIO
 
 import openpyxl
@@ -7,18 +10,39 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
+from app.class_timetable_import import TimetableParseError, import_class_timetable
 from app.core.database import get_db
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, require_permission
 from app.models import Course, Teacher, Class, ScheduleItem
 from app.schemas import CourseRead, CourseCreate, CourseUpdate
 
 router = APIRouter(prefix="/courses", tags=["课程计划"], dependencies=[Depends(get_current_user)])
+_write = [Depends(require_permission("course:manage"))]
 
 TEMPLATE_HEADERS = [
     "课程名称", "课程编号", "任课教师工号", "班级编号",
     "周学时", "所需教室类型", "学期", "优先级",
     "是否连堂", "连堂节数",
 ]
+
+
+def _course_rows(db: Session, term: str | None, class_id: int | None,
+                 teacher_id: int | None, keyword: str | None):
+    """课程 + 教师名 + 班级名的联表查询。"""
+    stmt = (
+        select(Course, Teacher.name.label("teacher_name"), Class.name.label("class_name"))
+        .join(Teacher, Course.teacher_id == Teacher.id)
+        .join(Class, Course.class_id == Class.id)
+    )
+    if term:
+        stmt = stmt.where(Course.term == term)
+    if class_id:
+        stmt = stmt.where(Course.class_id == class_id)
+    if teacher_id:
+        stmt = stmt.where(Course.teacher_id == teacher_id)
+    if keyword:
+        stmt = stmt.where(or_(Course.name.contains(keyword), Course.code.contains(keyword)))
+    return db.execute(stmt.order_by(Course.id)).all()
 
 
 # ---------------- 查询与维护 ----------------
@@ -31,20 +55,17 @@ def list_courses(
     keyword: str | None = None,
     db: Session = Depends(get_db),
 ):
-    stmt = select(Course)
-    if term:
-        stmt = stmt.where(Course.term == term)
-    if class_id:
-        stmt = stmt.where(Course.class_id == class_id)
-    if teacher_id:
-        stmt = stmt.where(Course.teacher_id == teacher_id)
-    if keyword:
-        stmt = stmt.where(or_(Course.name.contains(keyword), Course.code.contains(keyword)))
-    return db.scalars(stmt).all()
+    result = []
+    for course, teacher_name, class_name in _course_rows(db, term, class_id, teacher_id, keyword):
+        item = CourseRead.model_validate(course)
+        item.teacher_name = teacher_name
+        item.class_name = class_name
+        result.append(item)
+    return result
 
 
-@router.post("", response_model=CourseRead)
-def create_course(payload: CourseCreate, db: Session = Depends(get_db), _: None = Depends(require_roles("admin", "registrar"))):
+@router.post("", response_model=CourseRead, dependencies=_write)
+def create_course(payload: CourseCreate, db: Session = Depends(get_db)):
     if db.scalar(select(Course).where(Course.code == payload.code)):
         raise HTTPException(status_code=400, detail="课程编号已存在")
     course = Course(**payload.model_dump())
@@ -54,8 +75,8 @@ def create_course(payload: CourseCreate, db: Session = Depends(get_db), _: None 
     return course
 
 
-@router.put("/{course_id}", response_model=CourseRead)
-def update_course(course_id: int, payload: CourseUpdate, db: Session = Depends(get_db), _: None = Depends(require_roles("admin", "registrar"))):
+@router.put("/{course_id}", response_model=CourseRead, dependencies=_write)
+def update_course(course_id: int, payload: CourseUpdate, db: Session = Depends(get_db)):
     course = db.get(Course, course_id)
     if course is None:
         raise HTTPException(status_code=404, detail="课程不存在")
@@ -68,8 +89,8 @@ def update_course(course_id: int, payload: CourseUpdate, db: Session = Depends(g
     return course
 
 
-@router.delete("/{course_id}")
-def delete_course(course_id: int, db: Session = Depends(get_db), _: None = Depends(require_roles("admin", "registrar"))):
+@router.delete("/{course_id}", dependencies=_write)
+def delete_course(course_id: int, db: Session = Depends(get_db)):
     course = db.get(Course, course_id)
     if course is None:
         raise HTTPException(status_code=404, detail="课程不存在")
@@ -101,12 +122,8 @@ def download_template():
 
 # ---------------- Excel 批量导入 ----------------
 
-@router.post("/import")
-def import_courses(
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    _: None = Depends(require_roles("admin", "registrar")),
-):
+@router.post("/import", dependencies=_write)
+def import_courses(file: UploadFile = File(...), db: Session = Depends(get_db)):
     try:
         wb = openpyxl.load_workbook(file.file, read_only=True, data_only=True)
     except Exception:
@@ -159,4 +176,59 @@ def import_courses(
         created += 1
 
     db.commit()
-    return {"total": len(rows), "created": created, "errors": errors}
+    return {"total": len(rows), "created": created, "failed": len(errors), "errors": errors}
+
+
+# ---------------- 班级课表导入（教务系统导出文件） ----------------
+
+@router.post("/import-class-timetable", dependencies=_write)
+def import_class_timetable_api(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    """导入教务系统导出的班级课表（.xls/.xlsx）。
+
+    自动补齐班级/教师/教室/时间段，生成配课数据与一条「导入课表」方案；
+    同班同一时段的多门课（学生选课不同）全部保留。
+    """
+    content = file.file.read()
+    try:
+        result = import_class_timetable(db, content, file.filename or "")
+    except TimetableParseError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        db.rollback()
+        raise
+    db.commit()
+    return result
+
+
+# ---------------- Excel 导出 ----------------
+
+@router.get("/export")
+def export_courses(
+    term: str | None = None,
+    class_id: int | None = None,
+    teacher_id: int | None = None,
+    keyword: str | None = None,
+    db: Session = Depends(get_db),
+):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "课程计划"
+    ws.append(TEMPLATE_HEADERS)
+
+    for course, teacher_name, class_name in _course_rows(db, term, class_id, teacher_id, keyword):
+        ws.append([
+            course.name, course.code, teacher_name, class_name,
+            course.weekly_hours, course.need_room_type or "", course.term or "",
+            course.priority_level, "是" if course.need_continuous else "否",
+            course.continuous_size,
+        ])
+
+    buf = BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename=course_export.xlsx"},
+    )

@@ -2,50 +2,89 @@ import axios from 'axios'
 import { ElMessage } from 'element-plus'
 import { getToken, clearAuth } from './auth'
 
-// 统一响应约定：{ code, message, data }
-// code === 0 表示成功；401 表示未登录/凭证失效
+// 后端直接返回业务数据（对象/数组），错误返回 { detail } + HTTP 状态码。
+// 这里统一做：请求体驼峰→下划线、响应下划线→驼峰、错误提示与 401 跳转。
 const service = axios.create({
   baseURL: import.meta.env.VITE_API_BASE || '/api',
   timeout: 30000
 })
 
-// 请求拦截：附加 JWT
+const KEY_ALIAS = { day_of_week: 'weekday' }
+
+function toCamelKey(k) {
+  if (KEY_ALIAS[k]) return KEY_ALIAS[k]
+  return k.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase())
+}
+
+function toCamel(o) {
+  if (Array.isArray(o)) return o.map(toCamel)
+  if (o && typeof o === 'object' && !(o instanceof Blob)) {
+    const r = {}
+    for (const k of Object.keys(o)) r[toCamelKey(k)] = toCamel(o[k])
+    return r
+  }
+  return o
+}
+
+// 个别字段的后端命名不是标准下划线形式，需要特殊映射
+const SNAKE_ALIAS = { timeSlotId: 'timeslot_id', timeSlotIds: 'timeslot_ids' }
+
+function toSnakeKey(k) {
+  if (SNAKE_ALIAS[k]) return SNAKE_ALIAS[k]
+  return k.replace(/([A-Z])/g, '_$1').toLowerCase()
+}
+
+function toSnake(o) {
+  if (Array.isArray(o)) return o.map(toSnake)
+  if (o && typeof o === 'object' && o.constructor === Object) {
+    const r = {}
+    for (const k of Object.keys(o)) r[toSnakeKey(k)] = toSnake(o[k])
+    return r
+  }
+  return o
+}
+
+function detailMessage(detail) {
+  if (Array.isArray(detail)) {
+    return detail.map((d) => d.message || JSON.stringify(d)).join('；')
+  }
+  return detail
+}
+
 service.interceptors.request.use(
   (config) => {
     const token = getToken()
     if (token) {
       config.headers.Authorization = `Bearer ${token}`
     }
+    if (
+      config.data &&
+      typeof config.data === 'object' &&
+      !(config.data instanceof FormData) &&
+      !(config.data instanceof Blob)
+    ) {
+      config.data = toSnake(config.data)
+    }
     return config
   },
   (error) => Promise.reject(error)
 )
 
-// 响应拦截：统一解包与错误提示
 service.interceptors.response.use(
   (response) => {
     const res = response.data
-    // 兼容直接返回二进制（文件下载）等非包裹响应
     if (res instanceof Blob) return res
-    if (res && typeof res === 'object' && 'code' in res) {
-      if (res.code === 0) return res.data
-      if (res.code === 401) {
-        handleUnauthorized()
-      } else {
-        ElMessage.error(res.message || '请求失败')
-      }
-      return Promise.reject(new Error(res.message || '请求失败'))
-    }
-    return res
+    return toCamel(res)
   },
   (error) => {
     const status = error.response?.status
-    if (status === 401) {
+    const msg = detailMessage(error.response?.data?.detail) || error.message || '网络错误'
+    if (status === 401 && window.location.pathname !== '/login') {
       handleUnauthorized()
     } else {
-      ElMessage.error(error.response?.data?.message || error.message || '网络错误')
+      ElMessage.error(msg)
     }
-    return Promise.reject(error)
+    return Promise.reject(new Error(msg))
   }
 )
 

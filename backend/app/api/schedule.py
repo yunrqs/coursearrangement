@@ -5,12 +5,12 @@ import uuid
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, func
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, require_permission, require_roles
 from app.models import (
     Course,
     Class,
@@ -19,6 +19,7 @@ from app.models import (
     TimeSlot,
     Schedule,
     ScheduleItem,
+    StudentEnrollment,
     ScheduleRunLog,
     ScheduleAdjustLog,
     SystemConfig,
@@ -44,7 +45,12 @@ from app.algorithm.scheduler import (
     SlotInput,
 )
 
-router = APIRouter(prefix="/schedule", tags=["排课"], dependencies=[Depends(get_current_user)])
+# 排课与课表版本属于教务功能：全部接口仅管理员可用，教师/学生走 /me/schedule
+router = APIRouter(
+    prefix="/schedule",
+    tags=["排课"],
+    dependencies=[Depends(get_current_user), Depends(require_roles("admin"))],
+)
 
 DEFAULT_RULES = {
     "allow_weekend": False,
@@ -197,7 +203,11 @@ def _check_conflicts(
 
 
 
-@router.post("/generate", response_model=ScheduleGenerateResponse)
+@router.post(
+    "/generate",
+    response_model=ScheduleGenerateResponse,
+    dependencies=[Depends(require_permission("schedule:generate"))],
+)
 def generate_schedule(payload: ScheduleGenerateRequest, db: Session = Depends(get_db)):
     """读取库中课程/教室/时间段及约束，运行模拟退火，保存方案与执行记录。"""
     course_stmt = select(Course)
@@ -274,6 +284,20 @@ def generate_schedule(payload: ScheduleGenerateRequest, db: Session = Depends(ge
     duration_ms = int((time.perf_counter() - start) * 1000)
     summary = scheduler.summary()
 
+    # 为每门课补全名称信息，便于前端展示“成功/冲突/未排”明细
+    course_map = {c.id: c for c in courses}
+    for task in summary.get("tasks", []):
+        c = course_map.get(task["course_id"])
+        if not c:
+            continue
+        teacher = teacher_map.get(c.teacher_id)
+        cls = class_map.get(c.class_id)
+        task["course_name"] = c.name
+        task["teacher_name"] = teacher.name if teacher else None
+        task["class_name"] = cls.name if cls else None
+        task["weekly_hours"] = c.weekly_hours
+        task["term"] = c.term
+
     # 版本号：全局自增
     max_version = db.scalar(select(func.max(Schedule.version))) or 0
     version = max_version + 1
@@ -327,6 +351,28 @@ def list_schedules(db: Session = Depends(get_db)):
     return db.scalars(select(Schedule).order_by(Schedule.created_at.desc())).all()
 
 
+@router.get("/{schedule_id}/summary")
+def schedule_summary(schedule_id: int, db: Session = Depends(get_db)):
+    """某方案的结果摘要（FR-8.4/9.4），从最近一次执行记录解析并附带耗时。"""
+    if db.get(Schedule, schedule_id) is None:
+        raise HTTPException(status_code=404, detail="排课方案不存在")
+
+    run_log = db.scalar(
+        select(ScheduleRunLog)
+        .where(ScheduleRunLog.schedule_id == schedule_id)
+        .order_by(ScheduleRunLog.created_at.desc())
+    )
+    summary: dict = {}
+    duration_ms = 0
+    if run_log is not None:
+        try:
+            summary = json.loads(run_log.summary)
+        except json.JSONDecodeError:
+            summary = {}
+        duration_ms = run_log.duration_ms
+    return {**summary, "duration_ms": duration_ms}
+
+
 @router.get("/runs", response_model=list[ScheduleRunLogRead])
 def list_run_logs(db: Session = Depends(get_db)):
     return db.scalars(
@@ -343,10 +389,34 @@ def get_run_log(run_id: int, db: Session = Depends(get_db)):
 
 
 @router.get("/{schedule_id}/items", response_model=list[ScheduleItemDetailRead])
-def list_schedule_items(schedule_id: int, db: Session = Depends(get_db)):
+def list_schedule_items(
+    schedule_id: int,
+    student_id: int | None = None,
+    db: Session = Depends(get_db),
+):
+    """方案的课表条目；带冲突标记。传 student_id 时只返回该生选课范围内的条目。"""
     schedule = db.get(Schedule, schedule_id)
     if schedule is None:
         raise HTTPException(status_code=404, detail="排课方案不存在")
+
+    enrolled: set[int] = set()
+    if student_id is not None:
+        enrolled = set(
+            db.scalars(
+                select(StudentEnrollment.course_id).where(
+                    StudentEnrollment.student_id == student_id
+                )
+            ).all()
+        )
+        # 学生还没勾选课程时，退回到他导入的个人课表
+        if not enrolled:
+            personal = db.scalar(
+                select(Schedule)
+                .where(Schedule.owner_user_id == student_id)
+                .order_by(Schedule.created_at.desc())
+            )
+            if personal is not None:
+                schedule = personal
 
     stmt = (
         select(
@@ -364,6 +434,7 @@ def list_schedule_items(schedule_id: int, db: Session = Depends(get_db)):
             TimeSlot.start_period,
             TimeSlot.end_period,
             ScheduleItem.classroom_id,
+            ScheduleItem.weeks,
             Classroom.name.label("classroom_name"),
             Classroom.room_type,
         )
@@ -372,11 +443,39 @@ def list_schedule_items(schedule_id: int, db: Session = Depends(get_db)):
         .join(Class, Course.class_id == Class.id)
         .join(TimeSlot, ScheduleItem.timeslot_id == TimeSlot.id)
         .join(Classroom, ScheduleItem.classroom_id == Classroom.id)
-        .where(ScheduleItem.schedule_id == schedule_id)
+        .where(ScheduleItem.schedule_id == schedule.id)
         .order_by(TimeSlot.day_of_week, TimeSlot.start_period)
     )
     rows = db.execute(stmt).all()
-    return [ScheduleItemDetailRead(**row._mapping) for row in rows]
+    items = [dict(row._mapping) for row in rows]
+    for it in items:
+        it["conflict"] = False
+        it["conflict_types"] = []
+
+    # 同方案内两两比对，标记教师/班级/教室时间重叠的条目
+    for i, a in enumerate(items):
+        for b in items[i + 1 :]:
+            if a["day_of_week"] != b["day_of_week"]:
+                continue
+            if a["start_period"] > b["end_period"] or b["start_period"] > a["end_period"]:
+                continue
+            kinds = []
+            if a["teacher_id"] == b["teacher_id"]:
+                kinds.append("教师")
+            if a["class_id"] == b["class_id"]:
+                kinds.append("班级")
+            if a["classroom_id"] == b["classroom_id"]:
+                kinds.append("教室")
+            if kinds:
+                for it in (a, b):
+                    it["conflict"] = True
+                    it["conflict_types"] = sorted(set(it["conflict_types"]) | set(kinds))
+
+    # 学生维度：只保留该生选课范围内的条目（未选课时上面已切到个人课表）
+    if enrolled:
+        items = [it for it in items if it["course_id"] in enrolled]
+
+    return [ScheduleItemDetailRead(**it) for it in items]
 
 
 @router.put("/{schedule_id}/default", response_model=ScheduleRead)
@@ -391,6 +490,23 @@ def set_default_schedule(schedule_id: int, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(schedule)
     return schedule
+
+
+@router.delete("/{schedule_id}", dependencies=[Depends(require_permission("schedule:manage"))])
+def delete_schedule(schedule_id: int, db: Session = Depends(get_db)):
+    """删除排课方案（当前生效方案需先切换后才可删除）。"""
+    schedule = db.get(Schedule, schedule_id)
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="排课方案不存在")
+    if schedule.is_default:
+        raise HTTPException(status_code=400, detail="当前生效方案不可删除，请先切换默认方案")
+
+    db.execute(delete(ScheduleAdjustLog).where(ScheduleAdjustLog.schedule_id == schedule_id))
+    db.execute(delete(ScheduleItem).where(ScheduleItem.schedule_id == schedule_id))
+    db.execute(delete(ScheduleRunLog).where(ScheduleRunLog.schedule_id == schedule_id))
+    db.delete(schedule)
+    db.commit()
+    return {"message": "删除成功"}
 
 
 @router.post("/items/conflict-check", response_model=ConflictCheckResponse)
@@ -410,7 +526,7 @@ def adjust_item(
     item_id: int,
     payload: ScheduleItemAdjustRequest,
     db: Session = Depends(get_db),
-    operator: User = Depends(require_roles("admin", "registrar")),
+    operator: User = Depends(require_permission("schedule:adjust")),
 ):
     """调课：修改某条目的时间段或教室，先做冲突检测，成功则写调课日志。"""
     item = db.get(ScheduleItem, item_id)
@@ -455,6 +571,15 @@ def adjust_item(
     db.commit()
     db.refresh(item)
     return item
+
+
+@router.get("/adjust-logs", response_model=list[ScheduleAdjustLogRead])
+def list_all_adjust_logs(schedule_id: int | None = None, db: Session = Depends(get_db)):
+    """全量调课日志（可按方案过滤），供执行记录页展示。"""
+    stmt = select(ScheduleAdjustLog).order_by(ScheduleAdjustLog.created_at.desc())
+    if schedule_id is not None:
+        stmt = stmt.where(ScheduleAdjustLog.schedule_id == schedule_id)
+    return db.scalars(stmt).all()
 
 
 @router.get("/{schedule_id}/adjust-logs", response_model=list[ScheduleAdjustLogRead])

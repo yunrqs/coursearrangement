@@ -12,7 +12,10 @@ export const userApi = {
 // 角色管理（FR-1）
 export const roleApi = {
   ...crud('roles'),
-  assign: (id, data) => request.put(`/roles/${id}/permissions`, data)
+  getPermissions: (id) => request.get(`/roles/${id}/permissions`),
+  assignPermissions: (id, permissionIds) => request.put(`/roles/${id}/permissions`, { permissionIds }),
+  getMenus: (id) => request.get(`/roles/${id}/menus`),
+  assignMenus: (id, menuIds) => request.put(`/roles/${id}/menus`, { menuIds })
 }
 
 // 权限管理（FR-1）

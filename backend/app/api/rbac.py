@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from app.api.crud import create_crud_router
 from app.core.database import get_db
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, require_permission
 from app.models import (
     SysRole,
     SysPermission,
@@ -21,10 +21,11 @@ from app.schemas import (
 )
 
 _auth = [Depends(get_current_user)]
+_rbac_write = [Depends(require_permission("system:rbac:manage"))]
 
-role_router = create_crud_router(SysRole, RoleRead, RoleCreate, RoleUpdate, "/roles", "角色", dependencies=_auth)
-permission_router = create_crud_router(SysPermission, PermissionRead, PermissionCreate, PermissionUpdate, "/permissions", "权限", dependencies=_auth)
-menu_router = create_crud_router(SysMenu, MenuRead, MenuCreate, MenuUpdate, "/menus", "菜单", dependencies=_auth)
+role_router = create_crud_router(SysRole, RoleRead, RoleCreate, RoleUpdate, "/roles", "角色", dependencies=_auth, write_dependencies=_rbac_write)
+permission_router = create_crud_router(SysPermission, PermissionRead, PermissionCreate, PermissionUpdate, "/permissions", "权限", dependencies=_auth, write_dependencies=_rbac_write)
+menu_router = create_crud_router(SysMenu, MenuRead, MenuCreate, MenuUpdate, "/menus", "菜单", dependencies=_auth, write_dependencies=_rbac_write)
 
 
 # ---------------- 角色—权限 ----------------
@@ -42,7 +43,7 @@ def assign_permissions(
     role_id: int,
     payload: RolePermissionAssign,
     db: Session = Depends(get_db),
-    _: None = Depends(require_roles("admin")),
+    _: None = Depends(require_permission("system:rbac:manage")),
 ):
     if db.get(SysRole, role_id) is None:
         raise HTTPException(status_code=404, detail="角色不存在")
@@ -71,7 +72,7 @@ def assign_menus(
     role_id: int,
     payload: RoleMenuAssign,
     db: Session = Depends(get_db),
-    _: None = Depends(require_roles("admin")),
+    _: None = Depends(require_permission("system:rbac:manage")),
 ):
     if db.get(SysRole, role_id) is None:
         raise HTTPException(status_code=404, detail="角色不存在")

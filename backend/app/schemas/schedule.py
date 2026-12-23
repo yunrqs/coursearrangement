@@ -33,6 +33,7 @@ class ScheduleItemRead(BaseModel):
     course_id: int
     timeslot_id: int
     classroom_id: int
+    weeks: str | None = None
 
 
 class ScheduleItemDetailRead(BaseModel):
@@ -54,11 +55,27 @@ class ScheduleItemDetailRead(BaseModel):
     classroom_id: int
     classroom_name: str
     room_type: str | None = None
+    weeks: str | None = None
+    # 该条目是否与同学期其他条目冲突（教师/班级/教室时间重叠）
+    conflict: bool = False
+    conflict_types: list[str] = []
 
 
 class UnscheduledReason(BaseModel):
     course_id: int
     reason: str
+
+
+class TaskDetail(BaseModel):
+    """单个排课任务的结果明细。"""
+
+    course_id: int
+    status: str
+    course_name: str | None = None
+    teacher_name: str | None = None
+    class_name: str | None = None
+    weekly_hours: int | None = None
+    term: str | None = None
 
 
 class ScheduleSummary(BaseModel):
@@ -71,6 +88,7 @@ class ScheduleSummary(BaseModel):
     success_rate: float
     unscheduled_reasons: list[UnscheduledReason]
     best_cost: float
+    tasks: list[TaskDetail] = []
 
 
 class ScheduleGenerateResponse(BaseModel):
@@ -87,6 +105,12 @@ class ScheduleRunLogRead(BaseModel):
     summary: str
     duration_ms: int
     created_at: datetime
+
+
+class EnrollmentSaveRequest(BaseModel):
+    """学生提交自己的选课（整份覆盖）。"""
+
+    course_ids: list[int] = []
 
 
 class ScheduleItemAdjustRequest(BaseModel):

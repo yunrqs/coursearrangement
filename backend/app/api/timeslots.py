@@ -2,7 +2,7 @@
 from fastapi import Depends
 
 from app.api.crud import create_crud_router
-from app.core.security import get_current_user
+from app.core.security import get_current_user, require_permission
 from app.models import TimeSlot
 from app.schemas import TimeSlotRead, TimeSlotCreate, TimeSlotUpdate
 
@@ -14,4 +14,5 @@ timeslot_router = create_crud_router(
     "/timeslots",
     "时间段",
     dependencies=[Depends(get_current_user)],
+    write_dependencies=[Depends(require_permission("config:manage"))],
 )

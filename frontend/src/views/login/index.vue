@@ -16,10 +16,9 @@
       </el-form>
       <el-divider content-position="center">演示账号</el-divider>
       <div class="demo-tips">
-        <p>管理员 <b>admin / admin123</b></p>
-        <p>教务 <b>jiaowu / 123456</b></p>
-        <p>教师 <b>zhang / 123456</b></p>
-        <p>学生 <b>student / 123456</b></p>
+        <p>管理员 <b>admin / 123456</b></p>
+        <p>教师 <b>teacher01 / 123456</b></p>
+        <p>学生 <b>student01 / 123456</b></p>
       </div>
     </el-card>
   </div>

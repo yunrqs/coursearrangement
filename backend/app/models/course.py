@@ -1,4 +1,6 @@
-from sqlalchemy import String, Integer, ForeignKey, Boolean
+from datetime import datetime
+
+from sqlalchemy import String, Integer, ForeignKey, Boolean, DateTime, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -40,3 +42,15 @@ class Course(Base):
 
     # 是否允许冲突（特殊课程可放开硬约束，默认不允许）
     allow_conflict: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class StudentEnrollment(Base):
+    """学生选课关系：学生实际修读的课程（行政班课表是全班并集，需按个人选课过滤）。"""
+
+    __tablename__ = "student_enrollments"
+    __table_args__ = (UniqueConstraint("student_id", "course_id", name="uk_student_course"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    course_id: Mapped[int] = mapped_column(ForeignKey("courses.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())

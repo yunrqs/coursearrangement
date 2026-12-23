@@ -96,7 +96,9 @@ router.beforeEach(async (to, from, next) => {
         const routes = menusToRoutes(userStore.menus)
         routes.forEach((r) => router.addRoute('Layout', r))
         permStore.setLoaded(routes)
-        return next({ ...to, replace: true })
+        // 刷新时目标路径会先被兜底规则重定向到 /404，这里回到用户原本访问的地址
+        const target = to.redirectedFrom ? to.redirectedFrom.fullPath : to.fullPath
+        return next({ path: target, replace: true })
       } catch (e) {
         userStore.reset()
         permStore.reset()

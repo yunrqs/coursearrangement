@@ -11,16 +11,17 @@
           @keyup.enter="load"
         />
         <el-button type="primary" @click="load">查询</el-button>
-        <el-button type="primary" :icon="Plus" @click="openAdd">新增</el-button>
+        <el-button v-if="canWrite" type="primary" :icon="Plus" @click="openAdd">新增</el-button>
       </div>
 
       <el-table v-loading="loading" :data="list" border stripe>
         <el-table-column type="index" label="#" width="60" />
         <el-table-column v-for="col in columns" :key="col.prop" :prop="col.prop" :label="col.label" :width="col.width" :formatter="col.formatter" show-overflow-tooltip />
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column v-if="canWrite" label="操作" :width="actionWidth" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button link type="danger" @click="onRemove(row)">删除</el-button>
+            <slot name="row-actions" :row="row" />
           </template>
         </el-table-column>
       </el-table>
@@ -62,19 +63,33 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import SlotsSelect from './SlotsSelect.vue'
+import { toList } from '@/api/helper'
+import { useUserStore } from '@/store/user'
 
 const props = defineProps({
   title: { type: String, default: '数据' },
   api: { type: Object, required: true },
   columns: { type: Array, default: () => [] },
   fields: { type: Array, default: () => [] },
-  searchKey: { type: String, default: '' }
+  searchKey: { type: String, default: '' },
+  // 功能点编码：无权限时隐藏新增/编辑/删除
+  perm: { type: String, default: '' },
+  // 行数据 → 表单数据（用于类型/字段转换，如禁排时间 JSON 字符串 ↔ 数组）
+  rowToForm: { type: Function, default: null },
+  // 表单数据 → 提交给接口的载荷
+  formToPayload: { type: Function, default: null },
+  // 操作列宽度（页面追加自定义按钮时可加宽）
+  actionWidth: { type: Number, default: 160 }
 })
+
+const userStore = useUserStore()
+const canWrite = computed(() => userStore.can(props.perm))
 
 const loading = ref(false)
 const saving = ref(false)
 const list = ref([])
 const total = ref(0)
+const allRows = ref([])
 const dialogVisible = ref(false)
 const formRef = ref()
 
@@ -103,14 +118,22 @@ function resolveOptions(f) {
   return f.options || []
 }
 
+// 后端列表接口返回全量数组，这里做前端筛选与分页
+function applyPage() {
+  const kw = (query.keyword || '').trim()
+  const rows = kw
+    ? allRows.value.filter((x) => `${x.name || ''}${x.code || ''}${x.username || ''}${x.realName || ''}`.includes(kw))
+    : allRows.value
+  total.value = rows.length
+  const start = (query.page - 1) * query.size
+  list.value = rows.slice(start, start + query.size)
+}
+
 async function load() {
   loading.value = true
   try {
-    const params = { page: query.page, size: query.size }
-    if (props.searchKey && query.keyword) params.keyword = query.keyword
-    const data = await props.api.list(params)
-    list.value = data.list || []
-    total.value = data.total || 0
+    allRows.value = toList(await props.api.list())
+    applyPage()
   } finally {
     loading.value = false
   }
@@ -124,7 +147,7 @@ function openAdd() {
 
 function openEdit(row) {
   Object.keys(form).forEach((k) => delete form[k])
-  Object.assign(form, emptyForm.value, row)
+  Object.assign(form, emptyForm.value, props.rowToForm ? props.rowToForm(row) : row)
   dialogVisible.value = true
 }
 
@@ -136,11 +159,16 @@ async function submit() {
   await formRef.value.validate()
   saving.value = true
   try {
+    const payload = {}
+    props.fields.forEach((f) => {
+      payload[f.prop] = form[f.prop]
+    })
+    const body = props.formToPayload ? props.formToPayload({ ...payload, id: form.id }) : payload
     if (form.id) {
-      await props.api.update(form.id, { ...form })
+      await props.api.update(form.id, body)
       ElMessage.success('修改成功')
     } else {
-      await props.api.create({ ...form })
+      await props.api.create(body)
       ElMessage.success('新增成功')
     }
     dialogVisible.value = false
@@ -152,10 +180,23 @@ async function submit() {
 
 async function onRemove(row) {
   await ElMessageBox.confirm(`确认删除「${row.name || row.code || row.id}」？`, '提示', { type: 'warning' })
-  await props.api.remove(row.id)
+  try {
+    await props.api.remove(row.id)
+  } catch (e) {
+    // 存在配课/课表/学生等关联时，后端返回 400 说明数量，二次确认后级联删除
+    if (!/关联|占用/.test(e.message || '')) return
+    await ElMessageBox.confirm(`${e.message}。是否连同关联的配课与课表记录一起删除？`, '存在关联数据', {
+      type: 'warning',
+      confirmButtonText: '一起删除',
+      cancelButtonText: '取消'
+    })
+    await props.api.remove(row.id, { cascade: true })
+  }
   ElMessage.success('删除成功')
   load()
 }
 
 onMounted(load)
+
+defineExpose({ load })
 </script>

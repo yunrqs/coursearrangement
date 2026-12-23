@@ -15,6 +15,9 @@ class Schedule(Base):
     name: Mapped[str] = mapped_column(String(50), nullable=False)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)  # 版本号
     is_default: Mapped[bool] = mapped_column(default=False)  # 是否为当前生效方案
+    owner_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), nullable=True
+    )  # 个人课表所属用户（学生导入的个人课表），普通方案为空
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
@@ -28,6 +31,8 @@ class ScheduleItem(Base):
     course_id: Mapped[int] = mapped_column(ForeignKey("courses.id"), nullable=False)
     timeslot_id: Mapped[int] = mapped_column(ForeignKey("timeslots.id"), nullable=False)
     classroom_id: Mapped[int] = mapped_column(ForeignKey("classrooms.id"), nullable=False)
+    # 上课周次，规范化文本如 "1-13,15-17"、"7-9单"；为空表示每周都上
+    weeks: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 class ScheduleRunLog(Base):

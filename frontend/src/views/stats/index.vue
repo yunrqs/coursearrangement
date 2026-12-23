@@ -16,6 +16,7 @@
               <el-radio-group v-model="distDimension" size="small" @change="loadDistribution">
                 <el-radio-button value="teacher">教师</el-radio-button>
                 <el-radio-button value="class">班级</el-radio-button>
+                <el-radio-button value="college">学院</el-radio-button>
                 <el-radio-button value="classroom">教室</el-radio-button>
               </el-radio-group>
             </div>
@@ -42,7 +43,13 @@
           </el-form-item>
           <el-form-item label="节次">
             <el-select v-model="emptyQuery.startPeriod" style="width: 120px">
-              <el-option v-for="p in 8" :key="p" :label="`第${p}节`" :value="p" />
+              <el-option v-for="p in 12" :key="p" :label="`第${p}节`" :value="p" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="周次">
+            <el-select v-model="emptyQuery.week" style="width: 130px">
+              <el-option label="全部周次" :value="0" />
+              <el-option v-for="w in 20" :key="w" :label="`第${w}周`" :value="w" />
             </el-select>
           </el-form-item>
           <el-form-item>
@@ -53,9 +60,9 @@
       <el-table v-loading="emptyLoading" :data="emptyRooms" border stripe>
         <el-table-column prop="name" label="教室" width="140" />
         <el-table-column prop="code" label="编号" width="120" />
-        <el-table-column prop="type" label="类型" width="120" />
+        <el-table-column prop="roomType" label="类型" width="120" />
         <el-table-column prop="capacity" label="容量" width="100" />
-        <el-table-column label="教学楼" prop="buildingId" />
+        <el-table-column prop="building" label="教学楼" />
       </el-table>
       <el-empty v-if="!emptyLoading && !emptyRooms.length" description="该时段无空教室" />
     </el-card>
@@ -74,7 +81,7 @@ const distRef = ref()
 const utilRef = ref()
 const emptyRooms = ref([])
 const emptyLoading = ref(false)
-const emptyQuery = ref({ weekday: 1, startPeriod: 1 })
+const emptyQuery = ref({ weekday: 1, startPeriod: 1, week: 0 })
 
 const rate = computed(() => (overview.value.successRate != null ? `${(overview.value.successRate * 100).toFixed(1)}%` : '-'))
 
@@ -107,7 +114,7 @@ async function queryEmpty() {
     emptyRooms.value = await statsApi.emptyClassrooms({
       weekday: emptyQuery.value.weekday,
       startPeriod: emptyQuery.value.startPeriod,
-      endPeriod: emptyQuery.value.startPeriod
+      week: emptyQuery.value.week || undefined
     })
   } finally {
     emptyLoading.value = false

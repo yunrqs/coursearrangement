@@ -8,4 +8,7 @@ python-dotenv==1.0.1
 cryptography==44.0.0
 PyJWT==2.15.1
 openpyxl==3.1.5
+xlrd==2.0.2
+pdfplumber==0.11.11
+pypinyin==0.56.0
 python-multipart==0.0.34

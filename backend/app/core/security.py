@@ -83,7 +83,7 @@ def get_current_user(
 
 
 def require_roles(*roles: str):
-    """按内置角色标识鉴权（admin/registrar/teacher/student）。"""
+    """按内置角色标识鉴权（admin/teacher/student）。"""
 
     def checker(current_user: User = Depends(get_current_user)) -> User:
         if current_user.role not in roles:
@@ -94,14 +94,14 @@ def require_roles(*roles: str):
 
 
 def require_permission(perm_code: str):
-    """按 RBAC 权限点鉴权。"""
+    """按 RBAC 功能点鉴权（管理员默认拥有全部功能点）。"""
 
     def checker(
         current_user: User = Depends(get_current_user),
         db: Session = Depends(get_db),
     ) -> User:
-        if not has_permission(db, current_user.id, perm_code):
-            raise HTTPException(status_code=403, detail="权限不足")
+        if not has_permission(db, current_user, perm_code):
+            raise HTTPException(status_code=403, detail=f"权限不足：{perm_code}")
         return current_user
 
     return checker
@@ -109,12 +109,15 @@ def require_permission(perm_code: str):
 
 # ---------------- 权限/菜单查询 ----------------
 
-def has_permission(db: Session, user_id: int, perm_code: str) -> bool:
+def has_permission(db: Session, user: User, perm_code: str) -> bool:
+    """判断用户是否拥有某功能点；管理员直接放行，避免角色数据未同步时被误拦。"""
+    if user.role == "admin":
+        return True
     codes = db.scalars(
         select(SysPermission.code)
         .join(SysRolePermission, SysRolePermission.permission_id == SysPermission.id)
         .join(SysUserRole, SysUserRole.role_id == SysRolePermission.role_id)
-        .where(SysUserRole.user_id == user_id)
+        .where(SysUserRole.user_id == user.id)
     ).all()
     return perm_code in codes
 
@@ -131,6 +134,11 @@ def get_user_permissions(db: Session, user_id: int) -> list[str]:
 
 
 def get_user_menus(db: Session, user_id: int) -> list[dict]:
+    """返回当前用户的菜单树，字段对齐前端动态路由/侧边栏约定。
+
+    前端约定：type 1=目录 2=叶子菜单 3=按钮；path/component 驱动路由。
+    后端 SysMenu.type 存 menu/button，这里按「是否有子节点」把目录标记为 1。
+    """
     menus = db.execute(
         select(SysMenu)
         .join(SysRoleMenu, SysRoleMenu.menu_id == SysMenu.id)
@@ -138,20 +146,30 @@ def get_user_menus(db: Session, user_id: int) -> list[dict]:
         .where(SysUserRole.user_id == user_id, SysMenu.status == 1)
         .order_by(SysMenu.sort_no)
     ).scalars().all()
-    return [
-        {
+
+    nodes: dict[int, dict] = {}
+    for m in menus:
+        nodes[m.id] = {
             "id": m.id,
-            "code": m.code,
-            "parent_id": m.parent_id,
+            "parentId": m.parent_id or 0,
             "name": m.name,
-            "type": m.type,
-            "route_name": m.route_name,
-            "route_path": m.route_path,
-            "component_path": m.component_path,
+            "path": m.route_path or "",
+            "component": m.component_path,
             "icon": m.icon,
-            "permission_code": m.permission_code,
-            "is_hidden": m.is_hidden,
-            "sort_no": m.sort_no,
+            "type": 3 if m.type == "button" else 2,
+            "sort": m.sort_no,
+            "permission": m.permission_code or "",
+            "visible": not m.is_hidden,
+            "children": [],
         }
-        for m in menus
-    ]
+
+    roots: list[dict] = []
+    for m in menus:
+        node = nodes[m.id]
+        parent = nodes.get(m.parent_id)
+        if parent is not None:
+            parent["children"].append(node)
+            parent["type"] = 1  # 有子节点 → 目录
+        else:
+            roots.append(node)
+    return roots

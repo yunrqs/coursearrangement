@@ -7,8 +7,9 @@ from pydantic import BaseModel, ConfigDict
 class UserBase(BaseModel):
     username: str
     real_name: str
-    role: str = "teacher"  # admin / registrar / teacher / student
+    role: str = "teacher"  # admin / teacher / student
     status: int = 1
+    class_id: int | None = None  # 学生所属行政班
 
 
 class UserCreate(UserBase):
@@ -26,6 +27,7 @@ class UserRead(BaseModel):
     real_name: str
     role: str
     status: int
+    class_id: int | None = None
     last_login_at: datetime | None = None
 
 

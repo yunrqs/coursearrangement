@@ -7,7 +7,6 @@
       <el-table v-loading="loading" :data="plans" border stripe>
         <el-table-column prop="name" label="方案名称" />
         <el-table-column prop="version" label="版本" width="100" />
-        <el-table-column prop="semester" label="学期" width="140" />
         <el-table-column prop="createdAt" label="创建时间" width="180" />
         <el-table-column label="默认方案" width="100">
           <template #default="{ row }">
@@ -32,6 +31,7 @@ import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
 import { scheduleApi } from '@/api/schedule'
+import { toList } from '@/api/helper'
 
 const loading = ref(false)
 const plans = ref([])
@@ -39,7 +39,7 @@ const plans = ref([])
 async function load() {
   loading.value = true
   try {
-    plans.value = await scheduleApi.plans()
+    plans.value = toList(await scheduleApi.plans())
   } finally {
     loading.value = false
   }

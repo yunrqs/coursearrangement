@@ -9,10 +9,7 @@ class TeacherBase(BaseModel):
     code: str
     title: str | None = None
     user_id: int | None = None
-    max_day_hours: int | None = None
-    max_week_hours: int | None = None
     forbidden_time_slots: str | None = None  # JSON 数组字符串
-    campus_id: int | None = None
     college_id: int | None = None
 
 
@@ -34,11 +31,8 @@ class TeacherRead(TeacherBase):
 class ClassBase(BaseModel):
     name: str
     code: str
-    student_count: int = 0
     forbidden_time_slots: str | None = None
-    campus_id: int | None = None
     college_id: int | None = None
-    stage_id: int | None = None
     grade_id: int | None = None
 
 
@@ -53,6 +47,11 @@ class ClassUpdate(ClassBase):
 class ClassRead(ClassBase):
     model_config = ConfigDict(from_attributes=True)
     id: int
+    student_count: int = 0  # 实际学生数，由学生归属自动统计
+
+
+class ClassStudentAssign(BaseModel):
+    user_ids: list[int] = []
 
 
 # ------------------------- 教室 -------------------------
@@ -64,7 +63,6 @@ class ClassroomBase(BaseModel):
     room_type: str = "普通"
     building: str | None = None
     floor_no: str | None = None
-    campus_id: int | None = None
     college_id: int | None = None
 
 
@@ -113,3 +111,6 @@ class CourseUpdate(CourseBase):
 class CourseRead(CourseBase):
     model_config = ConfigDict(from_attributes=True)
     id: int
+    # 列表展示用的冗余名称（由接口联表填充，新建/修改返回时为空）
+    teacher_name: str | None = None
+    class_name: str | None = None

@@ -12,13 +12,15 @@ export const useUserStore = defineStore('user', {
   }),
   getters: {
     isLoggedIn: (state) => !!state.token,
-    username: (state) => state.userInfo?.username || state.userInfo?.name || ''
+    username: (state) => state.userInfo?.username || state.userInfo?.realName || state.userInfo?.name || '',
+    // 后端返回角色编码（admin/teacher/student），mock 返回角色对象
+    roleCodes: (state) => (state.roles || []).map((r) => (typeof r === 'string' ? r : r.code || ''))
   },
   actions: {
     async login(payload) {
       const data = await authApi.login(payload)
-      this.token = data.token
-      setToken(data.token)
+      this.token = data.accessToken
+      setToken(data.accessToken)
       // 登录后拉取完整用户信息 + 权限 + 菜单
       await this.fetchUserInfo()
       return data
@@ -35,6 +37,12 @@ export const useUserStore = defineStore('user', {
     hasPermission(perm) {
       if (!perm) return true
       return this.permissions.includes(perm)
+    },
+    // 按钮级判断：管理员放行，其余按功能点判断
+    can(perm) {
+      if (!perm) return true
+      if (this.roleCodes.includes('admin')) return true
+      return this.hasPermission(perm)
     },
     async logout() {
       try {

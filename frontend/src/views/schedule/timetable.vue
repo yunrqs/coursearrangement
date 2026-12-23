@@ -13,9 +13,22 @@
               <el-radio-button value="class">按班级</el-radio-button>
               <el-radio-button value="teacher">按教师</el-radio-button>
               <el-radio-button value="classroom">按教室</el-radio-button>
+              <el-radio-button value="student">按学生</el-radio-button>
             </el-radio-group>
           </el-form-item>
-          <el-form-item label="对象">
+          <template v-if="dimension === 'student'">
+            <el-form-item label="班级">
+              <el-select v-model="studentClassId" filterable style="width: 190px" @change="onStudentClassChange">
+                <el-option v-for="c in classes" :key="c.id" :label="c.name" :value="c.id" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="学生">
+              <el-select v-model="dimensionId" filterable style="width: 190px" @change="loadItems">
+                <el-option v-for="s in classStudents" :key="s.id" :label="s.realName || s.username" :value="s.id" />
+              </el-select>
+            </el-form-item>
+          </template>
+          <el-form-item v-else label="对象">
             <el-select v-model="dimensionId" filterable style="width: 200px" @change="loadItems">
               <el-option v-for="o in dimensionOptions" :key="o.id" :label="o.name" :value="o.id" />
             </el-select>
@@ -25,10 +38,12 @@
 
       <div class="table-toolbar">
         <el-tag type="success">成功 {{ summary.success }}</el-tag>
-        <el-tag type="danger">冲突 {{ summary.conflict }}</el-tag>
+        <el-tag v-if="dimension !== 'class'" type="danger">冲突 {{ summary.conflict }}</el-tag>
         <el-tag type="info">未排 {{ summary.unassigned }}</el-tag>
         <el-tag type="warning">成功率 {{ (summary.successRate * 100).toFixed(1) }}%</el-tag>
-        <span class="legend">红色单元格表示冲突，点击单元格可人工调整</span>
+        <span class="legend">
+          {{ dimension === 'class' ? '班级课表为全班选课并集，不标注冲突' : '红色单元格表示冲突，点击单元格可人工调整' }}
+        </span>
       </div>
 
       <ScheduleGrid :items="items" :editable="true" @cell-click="openAdjust" />
@@ -36,7 +51,7 @@
 
     <el-dialog v-model="adjustVisible" title="人工调整" width="560px">
       <el-alert v-if="conflicts.length" type="error" :closable="false" style="margin-bottom: 12px">
-        <div v-for="c in conflicts" :key="c.code">【{{ c.code }}】{{ c.message }}</div>
+        <div v-for="(c, i) in conflicts" :key="i">【{{ c.type || c.code }}】{{ c.message }}</div>
       </el-alert>
       <el-descriptions :column="2" border size="small" style="margin-bottom: 16px">
         <el-descriptions-item label="课程">{{ current?.courseName }}</el-descriptions-item>
@@ -73,10 +88,12 @@ import ScheduleGrid from '@/components/ScheduleGrid.vue'
 import { scheduleApi } from '@/api/schedule'
 import { classroomApi } from '@/api/base'
 import { classApi } from '@/api/org'
+import { userApi } from '@/api/system'
 import { teacherApi } from '@/api/base'
 import { timeslotApi } from '@/api/timeslot'
+import { toList } from '@/api/helper'
 
-const WEEK = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const WEEK = ['一', '二', '三', '四', '五', '六', '日']
 const slotLabel = (ts) => `周${WEEK[ts.weekday - 1]} 第${ts.startPeriod}节`
 
 const plans = ref([])
@@ -90,6 +107,12 @@ const classes = ref([])
 const teachers = ref([])
 const classrooms = ref([])
 const timeslots = ref([])
+const students = ref([])
+const studentClassId = ref(null)
+
+const classStudents = computed(() =>
+  students.value.filter((s) => s.classId === studentClassId.value)
+)
 
 const adjustVisible = ref(false)
 const current = ref(null)
@@ -104,16 +127,34 @@ const dimensionOptions = computed(() => {
 })
 
 async function loadItems() {
-  if (!planId.value || !dimensionId.value) return
+  if (!planId.value) return
+  if (!dimensionId.value) {
+    items.value = []
+    return
+  }
   const data = await scheduleApi.items(planId.value, { dimension: dimension.value, dimensionId: dimensionId.value })
-  items.value = data.list || []
+  // 班级课表是全班选课并集，并行选修不应标注为冲突
+  items.value = dimension.value === 'class'
+    ? (data.list || []).map((it) => ({ ...it, conflict: false }))
+    : data.list || []
   const s = await scheduleApi.summary(planId.value)
   summary.value = s
 }
 
 function onDimensionChange() {
+  if (dimension.value === 'student') {
+    studentClassId.value = classes.value.length ? classes.value[0].id : null
+    onStudentClassChange()
+    return
+  }
   const opts = dimensionOptions.value
   dimensionId.value = opts.length ? opts[0].id : null
+  loadItems()
+}
+
+function onStudentClassChange() {
+  const list = classStudents.value
+  dimensionId.value = list.length ? list[0].id : null
   loadItems()
 }
 
@@ -153,18 +194,20 @@ async function save(force) {
 }
 
 onMounted(async () => {
-  const [p, c, t, r, ts] = await Promise.all([
+  const [p, c, t, r, ts, us] = await Promise.all([
     scheduleApi.plans(),
     classApi.list({ all: 1 }),
     teacherApi.list({ all: 1 }),
     classroomApi.list({ all: 1 }),
-    timeslotApi.list()
+    timeslotApi.list(),
+    userApi.list()
   ])
   plans.value = p
   classes.value = c
   teachers.value = t
   classrooms.value = r
   timeslots.value = ts
+  students.value = toList(us).filter((u) => u.role === 'student')
   const def = p.find((x) => x.isDefault) || p[0]
   planId.value = def?.id ?? null
   dimensionId.value = c.length ? c[0].id : null

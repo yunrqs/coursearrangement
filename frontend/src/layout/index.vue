@@ -77,9 +77,13 @@ const passwordVisible = ref(false)
 
 const visibleMenus = computed(() => userStore.menus || [])
 
+const ROLE_LABELS = { admin: '管理员', teacher: '教师', student: '学生' }
+
 const roleNames = computed(() => {
   const roles = userStore.roles || []
-  return roles.map((r) => (typeof r === 'string' ? r : r.name)).filter(Boolean)
+  return roles
+    .map((r) => (typeof r === 'string' ? ROLE_LABELS[r] || r : r.name))
+    .filter(Boolean)
 })
 
 async function handleCommand(cmd) {

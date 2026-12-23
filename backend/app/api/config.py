@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import get_current_user, require_roles
+from app.core.security import get_current_user, require_permission
 from app.models import SystemConfig
 
 router = APIRouter(prefix="/config", tags=["系统配置"], dependencies=[Depends(get_current_user)])
@@ -54,7 +54,7 @@ def get_rules(db: Session = Depends(get_db)):
 
 
 @router.put("/rules")
-def put_rules(payload: dict, db: Session = Depends(get_db), _: None = Depends(require_roles("admin", "registrar"))):
+def put_rules(payload: dict, db: Session = Depends(get_db), _: None = Depends(require_permission("config:manage"))):
     merged = {**DEFAULT_RULES, **payload}
     return _set_json(db, "rules", merged, "排课规则")
 
@@ -65,6 +65,6 @@ def get_switches(db: Session = Depends(get_db)):
 
 
 @router.put("/switches")
-def put_switches(payload: dict, db: Session = Depends(get_db), _: None = Depends(require_roles("admin", "registrar"))):
+def put_switches(payload: dict, db: Session = Depends(get_db), _: None = Depends(require_permission("config:manage"))):
     merged = {**DEFAULT_SWITCHES, **payload}
     return _set_json(db, "switches", merged, "功能开关")

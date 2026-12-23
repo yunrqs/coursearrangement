@@ -1,27 +1,27 @@
 <template>
-  <CrudPage title="年级" :api="gradeApi" :columns="columns" :fields="fields" search-key="年级名称" />
+  <CrudPage
+    title="年级"
+    :api="gradeApi"
+    :columns="columns"
+    :fields="fields"
+    search-key="年级名称/编号"
+    perm="org:manage"
+  />
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
 import CrudPage from '@/components/CrudPage.vue'
-import { gradeApi, stageApi } from '@/api/org'
-
-const stages = ref([])
-const stageName = (id) => stages.value.find((c) => c.id === id)?.name || '-'
-const stageOptions = () => stages.value.map((c) => ({ value: c.id, label: c.name }))
+import { gradeApi } from '@/api/org'
 
 const columns = [
   { prop: 'id', label: 'ID', width: 80 },
-  { prop: 'name', label: '年级名称' },
-  { prop: 'stageId', label: '所属学段', formatter: (row) => stageName(row.stageId) }
+  { prop: 'code', label: '年级编号', width: 140 },
+  { prop: 'name', label: '年级名称', width: 160 },
+  { prop: 'entryYear', label: '入学年份', width: 110 }
 ]
 const fields = [
+  { prop: 'code', label: '年级编号', type: 'input' },
   { prop: 'name', label: '年级名称', type: 'input' },
-  { prop: 'stageId', label: '所属学段', type: 'select', options: stageOptions }
+  { prop: 'entryYear', label: '入学年份', type: 'number', required: false, default: 2023 }
 ]
-
-onMounted(async () => {
-  stages.value = await stageApi.list({ all: 1 })
-})
 </script>

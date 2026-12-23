@@ -4,58 +4,58 @@
       <div class="search-bar">
         <el-form :inline="true">
           <el-form-item label="学期">
-            <el-input v-model="query.semester" placeholder="如 2025-2026-1" clearable style="width: 160px" @keyup.enter="load" />
+            <el-input v-model="query.term" placeholder="如 2025-2026-1" clearable style="width: 160px" @keyup.enter="search" />
           </el-form-item>
           <el-form-item label="班级">
-            <el-select v-model="query.classId" clearable placeholder="全部" style="width: 160px">
+            <el-select v-model="query.classId" clearable placeholder="全部" style="width: 180px">
               <el-option v-for="c in classes" :key="c.id" :label="c.name" :value="c.id" />
             </el-select>
           </el-form-item>
           <el-form-item label="教师">
-            <el-select v-model="query.teacherId" clearable placeholder="全部" style="width: 140px">
+            <el-select v-model="query.teacherId" clearable placeholder="全部" style="width: 150px">
               <el-option v-for="t in teachers" :key="t.id" :label="t.name" :value="t.id" />
             </el-select>
           </el-form-item>
           <el-form-item label="课程">
-            <el-select v-model="query.courseId" clearable placeholder="全部" style="width: 140px">
-              <el-option v-for="c in courses" :key="c.id" :label="c.name" :value="c.id" />
-            </el-select>
+            <el-input v-model="query.keyword" placeholder="课程名称/编号" clearable style="width: 160px" @keyup.enter="search" />
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" @click="load">查询</el-button>
+            <el-button type="primary" @click="search">查询</el-button>
             <el-button @click="resetQuery">重置</el-button>
           </el-form-item>
         </el-form>
       </div>
 
       <div class="table-toolbar">
-        <el-button type="primary" :icon="Plus" @click="openAdd">新增任务</el-button>
-        <el-button :icon="Download" @click="downloadTemplate">下载模板</el-button>
-        <el-upload action="#" :show-file-list="false" :before-upload="handleImport" accept=".xlsx,.xls,.csv">
-          <el-button :icon="Upload">导入 Excel</el-button>
+        <el-button v-if="canWrite" type="primary" :icon="Plus" @click="openAdd">新增配课</el-button>
+        <el-button v-if="canWrite" :icon="Download" @click="downloadTemplate">下载模板</el-button>
+        <el-upload v-if="canWrite" action="#" :show-file-list="false" :before-upload="handleImport" accept=".xlsx">
+          <el-button :icon="Upload">导入配课模板</el-button>
         </el-upload>
-        <el-button :icon="Upload" @click="exportExcel">导出</el-button>
+        <el-upload v-if="canWrite" action="#" :show-file-list="false" :before-upload="importClassTimetable" accept=".xls,.xlsx">
+          <el-button type="success" :icon="Document">导入班级课表(.xls)</el-button>
+        </el-upload>
+        <el-button :icon="Download" @click="exportExcel">导出</el-button>
       </div>
 
       <el-table v-loading="loading" :data="list" border stripe>
-        <el-table-column prop="semester" label="学期" width="130" />
-        <el-table-column prop="courseName" label="课程" width="120" />
+        <el-table-column prop="term" label="学期" width="130" />
+        <el-table-column prop="name" label="课程" width="140" />
+        <el-table-column prop="code" label="编号" width="110" />
         <el-table-column prop="teacherName" label="任课教师" width="110" />
-        <el-table-column prop="className" label="授课班级" width="130" />
-        <el-table-column prop="weeklyHours" label="周学时" width="90" />
-        <el-table-column label="优先级" width="90">
-          <template #default="{ row }">
-            <el-tag size="small" :type="row.priority === 1 ? 'danger' : row.priority === 2 ? 'warning' : 'info'">{{ row.priority }}</el-tag>
-          </template>
+        <el-table-column prop="className" label="授课班级" width="160" />
+        <el-table-column prop="weeklyHours" label="周节数" width="90" />
+        <el-table-column prop="needRoomType" label="场地要求" width="110">
+          <template #default="{ row }">{{ row.needRoomType || '不限' }}</template>
         </el-table-column>
-        <el-table-column label="连堂" width="80">
+        <el-table-column label="连堂" width="100">
           <template #default="{ row }">
-            <el-tag v-if="row.needContinuous" size="small" type="success">是</el-tag>
+            <el-tag v-if="row.needContinuous" size="small" type="success">{{ row.continuousSize }} 连堂</el-tag>
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column prop="remark" label="备注" show-overflow-tooltip />
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column prop="priorityLevel" label="优先级" width="90" />
+        <el-table-column v-if="canWrite" label="操作" width="160" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
             <el-button link type="danger" @click="onRemove(row)">删除</el-button>
@@ -64,21 +64,18 @@
       </el-table>
 
       <div class="pagination-wrap">
-        <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="load" @size-change="load" />
+        <el-pagination v-model:current-page="query.page" v-model:page-size="query.size" :total="total" :page-sizes="[10, 20, 50]" layout="total, sizes, prev, pager, next" @current-change="applyPage" @size-change="applyPage" />
       </div>
     </el-card>
 
-    <el-dialog v-model="dialogVisible" :title="form.id ? '编辑课程任务' : '新增课程任务'" width="620px" @closed="resetForm">
+    <el-dialog v-model="dialogVisible" :title="form.id ? '编辑配课' : '新增配课'" width="620px" @closed="resetForm">
       <el-form ref="formRef" :model="form" :rules="rules" label-width="110px">
-        <el-form-item label="学期" prop="semester"><el-input v-model="form.semester" placeholder="如 2025-2026-1" /></el-form-item>
-        <el-form-item label="课程" prop="courseId">
-          <el-select v-model="form.courseId" placeholder="请选择课程" style="width: 100%">
-            <el-option v-for="c in courses" :key="c.id" :label="c.name" :value="c.id" />
-          </el-select>
-        </el-form-item>
+        <el-form-item label="学期" prop="term"><el-input v-model="form.term" placeholder="如 2025-2026-1" /></el-form-item>
+        <el-form-item label="课程名称" prop="name"><el-input v-model="form.name" /></el-form-item>
+        <el-form-item label="课程编号" prop="code"><el-input v-model="form.code" /></el-form-item>
         <el-form-item label="任课教师" prop="teacherId">
           <el-select v-model="form.teacherId" placeholder="请选择教师" style="width: 100%">
-            <el-option v-for="t in teachers" :key="t.id" :label="t.name" :value="t.id" />
+            <el-option v-for="t in teachers" :key="t.id" :label="`${t.name}（${t.code}）`" :value="t.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="授课班级" prop="classId">
@@ -86,22 +83,38 @@
             <el-option v-for="c in classes" :key="c.id" :label="c.name" :value="c.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="周学时" prop="weeklyHours">
+        <el-form-item label="周节数" prop="weeklyHours">
           <el-input-number v-model="form.weeklyHours" :min="1" :max="12" style="width: 100%" />
         </el-form-item>
-        <el-form-item label="优先级" prop="priority">
-          <el-input-number v-model="form.priority" :min="1" :max="5" style="width: 100%" />
+        <el-form-item label="场地要求" prop="needRoomType">
+          <el-select v-model="form.needRoomType" clearable placeholder="不限制" style="width: 100%">
+            <el-option v-for="t in roomTypes" :key="t" :label="t" :value="t" />
+          </el-select>
         </el-form-item>
-        <el-form-item label="需连堂" prop="needContinuous">
+        <el-form-item label="优先级" prop="priorityLevel">
+          <el-input-number v-model="form.priorityLevel" :min="0" :max="5" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="是否连堂">
           <el-switch v-model="form.needContinuous" />
+          <el-input-number v-if="form.needContinuous" v-model="form.continuousSize" :min="2" :max="4" style="width: 140px; margin-left: 12px" />
         </el-form-item>
-        <el-form-item label="固定时间" prop="fixedSlots">
-          <SlotsSelect v-model="form.fixedSlots" />
+        <el-form-item label="固定时间">
+          <el-switch v-model="form.needFixedTime" />
+          <template v-if="form.needFixedTime">
+            <el-select v-model="form.fixedWeekday" placeholder="星期" style="width: 110px; margin-left: 12px">
+              <el-option v-for="w in 5" :key="w" :label="`周${WEEK[w - 1]}`" :value="w" />
+            </el-select>
+            <el-select v-model="form.fixedPeriod" placeholder="起始节次" style="width: 120px; margin-left: 8px">
+              <el-option v-for="p in 8" :key="p" :label="`第${p}节`" :value="p" />
+            </el-select>
+          </template>
         </el-form-item>
-        <el-form-item label="禁排时间" prop="forbiddenSlots">
-          <SlotsSelect v-model="form.forbiddenSlots" />
+        <el-form-item label="固定教室">
+          <el-switch v-model="form.needFixedRoom" />
+          <el-select v-if="form.needFixedRoom" v-model="form.fixedRoomId" placeholder="选择教室" style="width: 220px; margin-left: 12px">
+            <el-option v-for="r in classrooms" :key="r.id" :label="`${r.name}（${r.roomType}）`" :value="r.id" />
+          </el-select>
         </el-form-item>
-        <el-form-item label="备注" prop="remark"><el-input v-model="form.remark" type="textarea" /></el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -112,62 +125,93 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Plus, Download, Upload } from '@element-plus/icons-vue'
-import SlotsSelect from '@/components/SlotsSelect.vue'
+import { Plus, Download, Upload, Document } from '@element-plus/icons-vue'
 import { coursePlanApi } from '@/api/course-plan'
-import { courseApi, teacherApi } from '@/api/base'
+import { teacherApi, classroomApi } from '@/api/base'
 import { classApi } from '@/api/org'
+import { toList } from '@/api/helper'
+import { useUserStore } from '@/store/user'
+
+const WEEK = ['一', '二', '三', '四', '五', '六', '日']
+const roomTypes = ['普通', '机房', '实验室', '体育馆']
+const userStore = useUserStore()
+const canWrite = computed(() => userStore.can('course:manage'))
 
 const loading = ref(false)
 const saving = ref(false)
 const list = ref([])
+const allRows = ref([])
 const total = ref(0)
-const courses = ref([])
 const teachers = ref([])
 const classes = ref([])
+const classrooms = ref([])
 const dialogVisible = ref(false)
 const formRef = ref()
 
-const query = reactive({ page: 1, size: 10, semester: '', classId: '', teacherId: '', courseId: '' })
-const form = reactive({ semester: '', courseId: '', teacherId: '', classId: '', weeklyHours: 2, priority: 2, needContinuous: false, fixedSlots: [], forbiddenSlots: [], remark: '' })
+const query = reactive({ page: 1, size: 10, term: '', classId: '', teacherId: '', keyword: '' })
+
+const emptyForm = () => ({
+  term: '2025-2026-1', name: '', code: '', teacherId: null, classId: null,
+  weeklyHours: 2, needRoomType: '', priorityLevel: 0, needContinuous: false, continuousSize: 2,
+  needFixedTime: false, fixedWeekday: null, fixedPeriod: null, needFixedRoom: false, fixedRoomId: null
+})
+const form = reactive(emptyForm())
 const rules = {
-  semester: [{ required: true, message: '请输入学期', trigger: 'blur' }],
-  courseId: [{ required: true, message: '请选择课程', trigger: 'change' }],
+  term: [{ required: true, message: '请输入学期', trigger: 'blur' }],
+  name: [{ required: true, message: '请输入课程名称', trigger: 'blur' }],
+  code: [{ required: true, message: '请输入课程编号', trigger: 'blur' }],
   teacherId: [{ required: true, message: '请选择教师', trigger: 'change' }],
   classId: [{ required: true, message: '请选择班级', trigger: 'change' }]
+}
+
+function applyPage() {
+  total.value = allRows.value.length
+  const start = (query.page - 1) * query.size
+  list.value = allRows.value.slice(start, start + query.size)
 }
 
 async function load() {
   loading.value = true
   try {
-    const params = { page: query.page, size: query.size }
-    ;['semester', 'classId', 'teacherId', 'courseId'].forEach((k) => {
-      if (query[k] !== '' && query[k] != null) params[k] = query[k]
-    })
-    const data = await coursePlanApi.list(params)
-    list.value = data.list || []
-    total.value = data.total || 0
+    const params = {}
+    if (query.term) params.term = query.term
+    if (query.classId) params.class_id = query.classId
+    if (query.teacherId) params.teacher_id = query.teacherId
+    if (query.keyword) params.keyword = query.keyword
+    allRows.value = toList(await coursePlanApi.list(params))
+    query.page = 1
+    applyPage()
   } finally {
     loading.value = false
   }
 }
 
+function search() {
+  load()
+}
+
 function resetQuery() {
-  Object.assign(query, { page: 1, size: 10, semester: '', classId: '', teacherId: '', courseId: '' })
+  Object.assign(query, { page: 1, size: 10, term: '', classId: '', teacherId: '', keyword: '' })
   load()
 }
 
 function openAdd() {
   Object.keys(form).forEach((k) => delete form[k])
-  Object.assign(form, { semester: query.semester || '2025-2026-1', courseId: '', teacherId: '', classId: '', weeklyHours: 2, priority: 2, needContinuous: false, fixedSlots: [], forbiddenSlots: [], remark: '' })
+  Object.assign(form, emptyForm())
   dialogVisible.value = true
 }
 
 function openEdit(row) {
   Object.keys(form).forEach((k) => delete form[k])
-  Object.assign(form, { ...row, fixedSlots: row.fixedSlots || [], forbiddenSlots: row.forbiddenSlots || [] })
+  Object.assign(form, {
+    ...emptyForm(),
+    ...row,
+    needRoomType: row.needRoomType || '',
+    needFixedTime: !!row.needFixedTime,
+    needFixedRoom: !!row.needFixedRoom
+  })
   dialogVisible.value = true
 }
 
@@ -179,11 +223,28 @@ async function submit() {
   await formRef.value.validate()
   saving.value = true
   try {
+    const payload = {
+      term: form.term,
+      name: form.name,
+      code: form.code,
+      teacherId: form.teacherId,
+      classId: form.classId,
+      weeklyHours: form.weeklyHours,
+      needRoomType: form.needRoomType || null,
+      priorityLevel: form.priorityLevel,
+      needContinuous: !!form.needContinuous,
+      continuousSize: form.continuousSize || 2,
+      needFixedTime: !!form.needFixedTime,
+      fixedWeekday: form.needFixedTime ? form.fixedWeekday : null,
+      fixedPeriod: form.needFixedTime ? form.fixedPeriod : null,
+      needFixedRoom: !!form.needFixedRoom,
+      fixedRoomId: form.needFixedRoom ? form.fixedRoomId : null
+    }
     if (form.id) {
-      await coursePlanApi.update(form.id, { ...form })
+      await coursePlanApi.update(form.id, payload)
       ElMessage.success('修改成功')
     } else {
-      await coursePlanApi.create({ ...form })
+      await coursePlanApi.create(payload)
       ElMessage.success('新增成功')
     }
     dialogVisible.value = false
@@ -194,7 +255,7 @@ async function submit() {
 }
 
 async function onRemove(row) {
-  await ElMessageBox.confirm(`确认删除「${row.courseName} - ${row.className}」？`, '提示', { type: 'warning' })
+  await ElMessageBox.confirm(`确认删除「${row.name} - ${row.className || row.classId}」？`, '提示', { type: 'warning' })
   await coursePlanApi.remove(row.id)
   ElMessage.success('删除成功')
   load()
@@ -210,33 +271,53 @@ function saveBlob(res, filename) {
 }
 
 async function downloadTemplate() {
-  const res = await coursePlanApi.template()
-  saveBlob(res, '课程计划导入模板.csv')
+  saveBlob(await coursePlanApi.template(), '课程计划导入模板.xlsx')
 }
 
 async function exportExcel() {
-  const res = await coursePlanApi.exportExcel({ semester: query.semester })
-  saveBlob(res, '课程计划导出.csv')
+  const params = {}
+  if (query.term) params.term = query.term
+  saveBlob(await coursePlanApi.exportExcel(params), '课程计划导出.xlsx')
 }
 
 async function handleImport(file) {
   const fd = new FormData()
   fd.append('file', file)
   const data = await coursePlanApi.import(fd)
-  ElMessage.success(`导入完成：成功 ${data.success} 条，失败 ${data.failed} 条`)
+  ElMessage.success(`导入完成：成功 ${data.created ?? 0} 条，失败 ${data.failed ?? 0} 条`)
   load()
+  return false
+}
+
+// 导入教务系统导出的班级课表：生成配课 + 一条导入课表方案
+async function importClassTimetable(file) {
+  const fd = new FormData()
+  fd.append('file', file)
+  try {
+    const data = await coursePlanApi.importClassTimetable(fd)
+    const lines = [
+      `班级：<b>${data.classCode}</b>　学期：<b>${data.term || '未识别'}</b>`,
+      `解析课程条目：<b>${data.totalEntries}</b> 条，写入课表：<b>${data.itemsCreated}</b> 条`,
+      `新增配课 ${data.coursesCreated}、教师 ${data.teachersCreated}、教室 ${data.classroomsCreated}、时间段 ${data.timeslotsCreated}`,
+      `生成方案：<b>${data.scheduleName}</b>（可在「排课管理 → 课表可视化」中按班级查看）`,
+      data.skipped?.length ? `跳过 ${data.skipped.length} 条（格式无法识别）` : '无跳过条目'
+    ]
+    ElMessageBox.alert(lines.join('<br/>'), '班级课表导入完成', {
+      dangerouslyUseHTMLString: true,
+      confirmButtonText: '知道了'
+    })
+    load()
+  } catch (e) {
+    // 错误提示已由请求拦截器统一处理
+  }
   return false
 }
 
 onMounted(async () => {
   load()
-  const [c, t, k] = await Promise.all([
-    courseApi.list({ all: 1 }),
-    teacherApi.list({ all: 1 }),
-    classApi.list({ all: 1 })
-  ])
-  courses.value = c
-  teachers.value = t
-  classes.value = k
+  const [t, k, r] = await Promise.all([teacherApi.list(), classApi.list(), classroomApi.list()])
+  teachers.value = toList(t)
+  classes.value = toList(k)
+  classrooms.value = toList(r)
 })
 </script>
