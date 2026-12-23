@@ -38,12 +38,10 @@
 
       <div class="table-toolbar">
         <el-tag type="success">成功 {{ summary.success }}</el-tag>
-        <el-tag v-if="dimension !== 'class'" type="danger">冲突 {{ summary.conflict }}</el-tag>
+        <el-tag type="danger">冲突 {{ summary.conflict }}</el-tag>
         <el-tag type="info">未排 {{ summary.unassigned }}</el-tag>
         <el-tag type="warning">成功率 {{ (summary.successRate * 100).toFixed(1) }}%</el-tag>
-        <span class="legend">
-          {{ dimension === 'class' ? '班级课表为全班选课并集，不标注冲突' : '红色单元格表示冲突，点击单元格可人工调整' }}
-        </span>
+        <span class="legend">红色单元格表示冲突，点击单元格可人工调整</span>
       </div>
 
       <ScheduleGrid :items="items" :editable="true" @cell-click="openAdjust" />
@@ -133,10 +131,7 @@ async function loadItems() {
     return
   }
   const data = await scheduleApi.items(planId.value, { dimension: dimension.value, dimensionId: dimensionId.value })
-  // 班级课表是全班选课并集，并行选修不应标注为冲突
-  items.value = dimension.value === 'class'
-    ? (data.list || []).map((it) => ({ ...it, conflict: false }))
-    : data.list || []
+  items.value = data.list || []
   const s = await scheduleApi.summary(planId.value)
   summary.value = s
 }
@@ -167,7 +162,14 @@ function openAdjust(item) {
 }
 
 async function checkConflict() {
-  const res = await scheduleApi.adjustItem(current.value.id, { timeSlotId: adjustForm.value.timeSlotId, classroomId: adjustForm.value.classroomId })
+  if (!current.value) return
+  const res = await scheduleApi.conflictCheck({
+    scheduleId: planId.value,
+    courseId: current.value.courseId,
+    itemId: current.value.id,
+    timeSlotId: adjustForm.value.timeSlotId,
+    classroomId: adjustForm.value.classroomId
+  })
   conflicts.value = res.conflicts || []
   if (!conflicts.value.length) ElMessage.success('无冲突')
 }

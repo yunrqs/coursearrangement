@@ -57,6 +57,27 @@
             <el-tag :type="statusTag(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
           </template>
         </el-table-column>
+        <el-table-column label="操作" width="100">
+          <template #default="{ row }">
+            <el-button v-if="row.status === 'CONFLICT'" link type="danger" @click="viewConflicts(row)">查看冲突</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
+
+    <el-dialog v-model="conflictVisible" :title="`冲突明细：${conflictCourse}`" width="680px">
+      <el-empty v-if="!conflictRows.length" description="该课程无冲突" />
+      <el-table v-else :data="conflictRows" border stripe size="small" max-height="420">
+        <el-table-column prop="courseName" label="冲突课程" min-width="150" />
+        <el-table-column prop="courseCode" label="编号" width="110" />
+        <el-table-column prop="teacherName" label="教师" width="100" />
+        <el-table-column prop="classroomName" label="教室" min-width="140" />
+        <el-table-column prop="timeLabel" label="时段" width="130" />
+        <el-table-column label="冲突类型" width="130">
+          <template #default="{ row }">
+            <el-tag v-for="t in row.types" :key="t" size="small" type="danger" style="margin-right: 4px">{{ t }}</el-tag>
+          </template>
+        </el-table-column>
       </el-table>
     </el-dialog>
   </div>
@@ -73,6 +94,10 @@ const detailVisible = ref(false)
 const detailFilter = ref('ALL')
 const detailTasks = ref([])
 const detailPageNo = ref(1)
+const detailScheduleId = ref(null)
+const conflictVisible = ref(false)
+const conflictCourse = ref('')
+const conflictRows = ref([])
 const runs = ref([])
 const logs = ref([])
 const runLoading = ref(false)
@@ -94,8 +119,29 @@ const detailPage = computed(() => {
 
 function showDetail(row) {
   detailTasks.value = summaryOf(row).tasks || []
+  detailScheduleId.value = row.scheduleId ?? null
   detailFilter.value = 'ALL'
   detailVisible.value = true
+}
+
+async function viewConflicts(task) {
+  if (!detailScheduleId.value) return
+  const pairs = await scheduleApi.conflicts(detailScheduleId.value)
+  conflictRows.value = (pairs || [])
+    .filter((p) => p.a.courseId === task.course_id || p.b.courseId === task.course_id)
+    .map((p) => {
+      const other = p.a.courseId === task.course_id ? p.b : p.a
+      return {
+        courseName: other.courseName,
+        courseCode: other.courseCode,
+        teacherName: other.teacherName,
+        classroomName: other.classroomName,
+        timeLabel: other.timeLabel,
+        types: p.types
+      }
+    })
+  conflictCourse.value = task.course_name
+  conflictVisible.value = true
 }
 
 function summaryOf(row) {

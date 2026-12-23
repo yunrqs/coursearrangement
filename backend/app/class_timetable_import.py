@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from io import BytesIO
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.core.security import hash_password
@@ -26,10 +27,6 @@ from app.models import (
     Class,
     Classroom,
     Course,
-    Schedule,
-    ScheduleAdjustLog,
-    ScheduleItem,
-    ScheduleRunLog,
     StudentEnrollment,
     SysRole,
     SysUserRole,
@@ -245,6 +242,23 @@ def _parse_entry(line: str, day: int) -> dict | None:
     }
 
 
+def _normalize_weeks(raw: str) -> str:
+    """把“1-13周,15-17周”“第14周”“7-9周(单)”统一成“1-13,15-17”“14”“7-9单”。"""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    tokens: list[str] = []
+    for part in re.split(r"[,，]", text):
+        part = part.strip().replace("第", "").replace("周", "")
+        if not part:
+            continue
+        parity = "单" if "单" in part else ("双" if "双" in part else "")
+        part = re.sub(r"[（(]?[单双][)）]?", "", part).strip()
+        if part:
+            tokens.append(part + parity)
+    return ",".join(tokens)
+
+
 # ------------------------- 落库 -------------------------
 
 def _room_type(room_name: str) -> str:
@@ -319,23 +333,6 @@ def _ensure_teacher_account(db: Session, teacher: Teacher, stats: dict) -> None:
     teacher.user_id = user.id
 
 
-def _normalize_weeks(raw: str) -> str:
-    """把“1-13周,15-17周”“第14周”“7-9周(单)”统一成“1-13,15-17”“14”“7-9单”。"""
-    text = (raw or "").strip()
-    if not text:
-        return ""
-    tokens: list[str] = []
-    for part in re.split(r"[,，]", text):
-        part = part.strip().replace("第", "").replace("周", "")
-        if not part:
-            continue
-        parity = "单" if "单" in part else ("双" if "双" in part else "")
-        part = re.sub(r"[（(]?[单双][)）]?", "", part).strip()
-        if part:
-            tokens.append(part + parity)
-    return ",".join(tokens)
-
-
 def _ensure_teacher(db: Session, name: str, stats: dict) -> Teacher:
     teacher = db.scalar(select(Teacher).where(Teacher.name == name))
     if teacher is None:
@@ -384,7 +381,10 @@ def _ensure_timeslot(db: Session, day: int, start: int, end: int, stats: dict) -
 
 
 def _ensure_course(db: Session, cls: Class, teacher: Teacher, name: str,
-                   code_hint: str, weekly_hours: int, term: str | None, stats: dict) -> Course:
+                   code_hint: str, weekly_hours: int, term: str | None, stats: dict,
+                   total_hours: int | None = None, continuous_size: int = 2,
+                   weeks_plan: list[dict] | None = None) -> Course:
+    plan_json = json.dumps(weeks_plan, ensure_ascii=False) if weeks_plan else None
     course = db.scalar(
         select(Course).where(
             Course.class_id == cls.id,
@@ -393,6 +393,15 @@ def _ensure_course(db: Session, cls: Class, teacher: Teacher, name: str,
         )
     )
     if course is not None:
+        # 旧数据没有总学时，导入时补上
+        if course.total_hours is None and total_hours:
+            course.total_hours = total_hours
+        # 所有课程默认连堂：每次课节数取课表节次跨度（如 1-2 节 → 2，3-5 节 → 3）
+        course.need_continuous = True
+        if continuous_size:
+            course.continuous_size = continuous_size
+        if plan_json:
+            course.weeks_plan = plan_json
         return course
     course = Course(
         name=name,
@@ -400,7 +409,11 @@ def _ensure_course(db: Session, cls: Class, teacher: Teacher, name: str,
         teacher_id=teacher.id,
         class_id=cls.id,
         weekly_hours=max(1, weekly_hours or 1),
+        total_hours=total_hours or None,
+        weeks_plan=plan_json,
         need_room_type=None,
+        need_continuous=True,
+        continuous_size=continuous_size or 2,
         term=term or None,
         priority_level=0,
     )
@@ -411,7 +424,10 @@ def _ensure_course(db: Session, cls: Class, teacher: Teacher, name: str,
 
 
 def import_class_timetable(db: Session, content: bytes, filename: str = "") -> dict:
-    """解析课表并落库：补齐班级/教师/教室/时间段，生成配课与一条导入课表方案。"""
+    """解析课表并落库：补齐班级/教师/教室/时间段，仅生成「课程计划」配课数据。
+
+    不生成排课方案；用户随后在「排课」中触发算法才会产出第一份课表。
+    """
     parsed = parse_class_timetable(content, filename)
     class_code = parsed["class_code"]
     term = parsed["term"] or None
@@ -424,15 +440,13 @@ def import_class_timetable(db: Session, content: bytes, filename: str = "") -> d
         "classrooms_created": 0,
         "timeslots_created": 0,
         "courses_created": 0,
-        "items_created": 0,
-        "duplicate_entries": 0,
     }
 
     def get_class() -> Class:
         cls = db.scalar(select(Class).where(Class.code == class_code))
         if cls is not None:
             return cls
-        headcount = max((e["n1"] or e["n2"] or 0) for e in entries)
+        headcount = max((e["n1"] or 0) for e in entries)
         cls = Class(
             name=f"{class_code}（{parsed['major']}）" if parsed["major"] else class_code,
             code=class_code,
@@ -447,82 +461,89 @@ def import_class_timetable(db: Session, content: bytes, filename: str = "") -> d
         return _ensure_teacher(db, name, stats)
 
     def get_classroom(entry: dict) -> Classroom:
-        return _ensure_classroom(db, entry["room"], entry["n2"] or entry["n1"] or 0, stats)
+        # n1 为选课人数，作为教室容量参考；n2 是总学时，不再当作容量
+        return _ensure_classroom(db, entry["room"], entry["n1"] or 0, stats)
 
     def get_timeslot(entry: dict) -> TimeSlot:
         return _ensure_timeslot(db, entry["day"], entry["start"], entry["end"], stats)
 
     cls = get_class()
 
-    # 版本号：全局自增；无默认方案时把导入结果设为默认，便于直接查看
-    max_version = db.scalar(select(func.max(Schedule.version))) or 0
-    has_default = db.scalar(select(Schedule.id).where(Schedule.is_default.is_(True)).limit(1)) is not None
-    schedule = Schedule(
-        name=f"导入课表-{class_code}-{term or '当前学期'}",
-        version=max_version + 1,
-        is_default=not has_default,
-    )
-    db.add(schedule)
-    db.flush()
+    # 同堂多教师合并：同一（课程名、星期、起止节、教室、周次）只记一门配课，多位教师合并
+    sessions: dict[tuple, dict] = {}
+    for entry in entries:
+        key = (
+            entry["course"], entry["day"], entry["start"], entry["end"],
+            entry["room"], entry.get("weeks", ""),
+        )
+        if key not in sessions:
+            sessions[key] = dict(entry)
+            sessions[key]["teacher_names"] = []
+        for t in entry["teachers"] or ["未注明教师"]:
+            if t not in sessions[key]["teacher_names"]:
+                sessions[key]["teacher_names"].append(t)
 
-    # 课内去重：(教师, 课程名, 星期, 起, 止, 教室)
-    seen_items: set[tuple] = set()
+    # 周节数：同一门课（主讲教师+课程名）一周出现多次时按节数累加，上限 12
+    weekly_hours: dict[tuple[str, str], int] = {}
+    # 连堂节数：取该课程各上课时段跨度的众数（如 1-2 节 → 2，3-5 节 → 3）
+    span_counter: dict[tuple[str, str], Counter] = {}
+    for entry in sessions.values():
+        primary = entry["teacher_names"][0]
+        ckey = (primary, entry["course"])
+        span = entry["end"] - entry["start"] + 1
+        weekly_hours[ckey] = min(12, weekly_hours.get(ckey, 0) + span)
+        span_counter.setdefault(ckey, Counter())[span] += 1
+    continuous_sizes = {k: cnt.most_common(1)[0][0] for k, cnt in span_counter.items()}
+    # 周次计划：每门课每次课的节次跨度与上课周次（去重），供排课按周安排
+    weeks_plans: dict[tuple[str, str], list[dict]] = {}
+    for entry in sessions.values():
+        primary = entry["teacher_names"][0]
+        ckey = (primary, entry["course"])
+        span = entry["end"] - entry["start"] + 1
+        weeks = _normalize_weeks(entry.get("weeks", ""))
+        plan = weeks_plans.setdefault(ckey, [])
+        if not any(p["span"] == span and p["weeks"] == weeks for p in plan):
+            plan.append({"span": span, "weeks": weeks})
+
     course_cache: dict[tuple[str, str], Course] = {}
     teacher_cache: dict[str, Teacher] = {}
 
-    # 周节数：同一门课（教师+课程名）一周出现多次时按节数累加，上限 12
-    weekly_hours: dict[tuple[str, str], int] = {}
-    for entry in entries:
-        key = (entry["teachers"][0] if entry["teachers"] else "未注明教师", entry["course"])
-        weekly_hours[key] = min(12, weekly_hours.get(key, 0) + entry["end"] - entry["start"] + 1)
+    for entry in sessions.values():
+        teacher_names = entry["teacher_names"]
+        primary = teacher_names[0]
+        teacher = teacher_cache.get(primary) or get_teacher(primary)
+        teacher_cache[primary] = teacher
+        # 合上教师也注册账号（同名只注册一次）
+        for co_name in teacher_names[1:]:
+            if co_name not in teacher_cache:
+                teacher_cache[co_name] = get_teacher(co_name)
 
-    for entry in entries:
-        teacher_name = entry["teachers"][0] if entry["teachers"] else "未注明教师"
-        teacher = teacher_cache.get(teacher_name) or get_teacher(teacher_name)
-        teacher_cache[teacher_name] = teacher
+        # 补齐教室与时间段（供后续排课使用）
+        get_classroom(entry)
+        get_timeslot(entry)
 
-        room = get_classroom(entry)
-        slot = get_timeslot(entry)
-
-        cache_key = (teacher_name, entry["course"])
+        cache_key = (primary, entry["course"])
         course = course_cache.get(cache_key)
         if course is None:
             course = _ensure_course(
                 db, cls, teacher, entry["course"], entry["class_no"],
                 weekly_hours.get(cache_key, entry["end"] - entry["start"] + 1), term, stats,
+                total_hours=entry.get("n2"),
+                continuous_size=continuous_sizes.get(cache_key, 2),
+                weeks_plan=weeks_plans.get(cache_key),
             )
             course_cache[cache_key] = course
-
-        item_key = (teacher.id, entry["course"], slot.id, room.id, entry.get("weeks", ""))
-        if item_key in seen_items:
-            stats["duplicate_entries"] += 1
-            continue
-        seen_items.add(item_key)
-
-        db.add(ScheduleItem(
-            schedule_id=schedule.id,
-            course_id=course.id,
-            timeslot_id=slot.id,
-            classroom_id=room.id,
-            weeks=_normalize_weeks(entry.get("weeks", "")),
-        ))
-        stats["items_created"] += 1
-
-    run_log = ScheduleRunLog(
-        batch=f"IMPORT-{class_code}-{schedule.id}",
-        schedule_id=schedule.id,
-        params=json.dumps({"source": "class_timetable", "filename": filename, "term": term}, ensure_ascii=False),
-        summary=json.dumps(stats, ensure_ascii=False),
-        duration_ms=0,
-    )
-    db.add(run_log)
+        # 记录合上教师（同一门课多个时段可能各有合上，取并集）
+        co_names = teacher_names[1:]
+        if co_names:
+            existing = (course.co_teachers or "").split("、") if course.co_teachers else []
+            merged = [x for x in existing if x] + [x for x in co_names if x not in existing]
+            course.co_teachers = "、".join(merged) if merged else None
 
     return {
         "class_code": class_code,
         "class_id": cls.id,
         "term": term,
-        "schedule_id": schedule.id,
-        "schedule_name": schedule.name,
         "total_entries": len(entries),
         "skipped": parsed["skipped"],
         **stats,
@@ -530,9 +551,9 @@ def import_class_timetable(db: Session, content: bytes, filename: str = "") -> d
 
 
 def import_personal_timetable(db: Session, student, content: bytes, filename: str = "") -> dict:
-    """导入学生个人课表 PDF：按学生所属班级生成课程，并生成归属该学生的课表方案。
+    """导入学生个人课表 PDF：不生成课表，仅把课程与本班已有配课匹配并同步选课。
 
-    同一学生重复导入会覆盖旧的个人课表；课表中的教师同样自动注册账号。
+    匹配到的课程写入该生的选课关系，排课时据此确定该生课表；未匹配到的条目原样返回。
     """
     from app.timetable_pdf import PersonalTimetableError, parse_personal_timetable
 
@@ -543,84 +564,60 @@ def import_personal_timetable(db: Session, student, content: bytes, filename: st
     if cls is None:
         raise PersonalTimetableError("学生所属班级不存在，请先在「班级管理」中重新设置")
 
-    stats = {
-        "teachers_created": 0,
-        "accounts_created": 0,
-        "classrooms_created": 0,
-        "timeslots_created": 0,
-        "courses_created": 0,
-        "items_created": 0,
-        "duplicate_entries": 0,
-    }
+    class_courses = db.scalars(select(Course).where(Course.class_id == cls.id)).all()
+    teacher_names = {t.id: t.name for t in db.scalars(select(Teacher)).all()}
 
-    # 覆盖旧的个人课表（先清理引用它的执行记录/调课日志，避免外键阻塞）
-    for old in db.scalars(select(Schedule).where(Schedule.owner_user_id == student.id)).all():
-        db.execute(delete(ScheduleAdjustLog).where(ScheduleAdjustLog.schedule_id == old.id))
-        db.execute(delete(ScheduleRunLog).where(ScheduleRunLog.schedule_id == old.id))
-        db.execute(delete(ScheduleItem).where(ScheduleItem.schedule_id == old.id))
-        db.delete(old)
-    db.flush()
+    by_name: dict[str, list[Course]] = {}
+    for course in class_courses:
+        by_name.setdefault(course.name.strip(), []).append(course)
 
-    max_version = db.scalar(select(func.max(Schedule.version))) or 0
-    schedule = Schedule(
-        name=f"个人课表-{student.real_name}"[:50],
-        version=max_version + 1,
-        is_default=False,
-        owner_user_id=student.id,
-    )
-    db.add(schedule)
-    db.flush()
+    matched: dict[int, Course] = {}
+    unmatched: list[dict] = []
+    seen_unmatched: set[tuple[str, str]] = set()
 
-    seen: set[tuple] = set()
-    imported_course_ids: set[int] = set()
     for entry in parsed["entries"]:
-        teacher = _ensure_teacher(db, entry["teacher"] or "未注明教师", stats)
-        room = _ensure_classroom(db, entry["room"], 0, stats)
-        slot = _ensure_timeslot(db, entry["day"], entry["start"], entry["end"], stats)
-        course = _ensure_course(
-            db, cls, teacher, entry["course"], entry["class_no"],
-            entry["weekly_hours"], parsed["term"], stats,
-        )
-        imported_course_ids.add(course.id)
-        key = (course.id, slot.id, room.id, entry.get("weeks", ""))
-        if key in seen:
-            stats["duplicate_entries"] += 1
+        name = (entry.get("course") or "").strip()
+        candidates = by_name.get(name, [])
+        if parsed["term"]:
+            same_term = [c for c in candidates if c.term == parsed["term"]]
+            if same_term:
+                candidates = same_term
+
+        course = None
+        if candidates:
+            entry_teachers = {
+                t.strip() for t in re.split(r"[,，、;；]", entry.get("teacher") or "") if t.strip()
+            }
+            for c in candidates:
+                names = {teacher_names.get(c.teacher_id, "")}
+                names.update(x.strip() for x in (c.co_teachers or "").split("、") if x.strip())
+                if entry_teachers & names:
+                    course = c
+                    break
+            if course is None:
+                course = candidates[0]
+
+        if course is None:
+            key = (name, (entry.get("teacher") or "").strip())
+            if key not in seen_unmatched:
+                seen_unmatched.add(key)
+                unmatched.append({"course": name, "teacher": key[1]})
             continue
-        seen.add(key)
-        db.add(ScheduleItem(
-            schedule_id=schedule.id,
-            course_id=course.id,
-            timeslot_id=slot.id,
-            classroom_id=room.id,
-            weeks=_normalize_weeks(entry.get("weeks", "")),
-        ))
-        stats["items_created"] += 1
+        matched[course.id] = course
 
-    # 与「选择我的课」同步：把本次导入命中的课程写入该生的选课关系
+    # 用匹配结果覆盖该生的选课关系（与「选择我的课」同源）
     db.execute(delete(StudentEnrollment).where(StudentEnrollment.student_id == student.id))
-    for cid in sorted(imported_course_ids):
+    for cid in sorted(matched):
         db.add(StudentEnrollment(student_id=student.id, course_id=cid))
-    stats["enrollments"] = len(imported_course_ids)
-
-    db.add(ScheduleRunLog(
-        batch=f"IMPORT-P-{student.id}-{schedule.id}",
-        schedule_id=schedule.id,
-        params=json.dumps(
-            {"source": "personal_timetable", "filename": filename, "term": parsed["term"]},
-            ensure_ascii=False,
-        ),
-        summary=json.dumps(stats, ensure_ascii=False),
-        duration_ms=0,
-    ))
 
     return {
         "student": student.real_name,
         "student_no": parsed["student_no"],
         "term": parsed["term"],
         "class_name": cls.name,
-        "schedule_id": schedule.id,
-        "schedule_name": schedule.name,
         "total_entries": len(parsed["entries"]),
+        "matched_courses": len(matched),
+        "enrollments": len(matched),
+        "unmatched": unmatched,
         "skipped": parsed["skipped"],
-        **stats,
     }

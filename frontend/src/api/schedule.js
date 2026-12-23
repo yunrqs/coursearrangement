@@ -48,6 +48,10 @@ export const scheduleApi = {
   summary: async (id) => mapSummary(await request.get(`/schedule/${id}/summary`)),
   // 人工调整（FR-10.1/10.2）
   adjustItem: (id, data) => request.put(`/schedule/items/${id}`, data),
+  // 冲突检测：假设把某课程排到某(时间段,教室)，返回与哪些课冲突（FR-9.2）
+  conflictCheck: (data) => request.post('/schedule/items/conflict-check', data),
+  // 方案内两两冲突对（用于排课结果点开查看与哪些课冲突）
+  conflicts: (id) => request.get(`/schedule/${id}/conflicts`),
   // 执行记录（FR-8.5/11.4）
   runs: () => request.get('/schedule/runs'),
   runDetail: (id) => request.get(`/schedule/runs/${id}`),
@@ -59,6 +63,6 @@ export const scheduleApi = {
   // 学生选课：本班可选课程池 / 保存我的选课
   courseOptions: () => request.get('/me/course-options'),
   saveEnrollments: (courseIds) => request.put('/me/enrollments', { courseIds }),
-  // 学生导入个人课表 PDF（覆盖旧个人课表）
+  // 学生导入个人课表 PDF（仅匹配本班课程并同步选课，不生成课表）
   importMyTimetable: (data) => request.post('/me/import-timetable', data)
 }

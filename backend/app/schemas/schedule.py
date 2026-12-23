@@ -118,6 +118,7 @@ class ScheduleItemAdjustRequest(BaseModel):
 
     timeslot_id: int | None = None
     classroom_id: int | None = None
+    force: bool = False  # 强制保存：跳过冲突校验
 
 
 class ConflictCheckRequest(BaseModel):
@@ -127,16 +128,41 @@ class ConflictCheckRequest(BaseModel):
     course_id: int
     timeslot_id: int
     classroom_id: int
+    item_id: int | None = None  # 正在检测的排课条目 id（排除自身，并用其周次判断）
 
 
 class ConflictItem(BaseModel):
     type: str  # 冲突类型编码，如 TEACHER_CONFLICT
     message: str  # 冲突描述
+    course_id: int | None = None  # 与之冲突的课程 id
+    course_name: str | None = None  # 与之冲突的课程名
+    teacher_name: str | None = None  # 冲突课程教师
+    classroom_name: str | None = None  # 冲突课程教室
+    time_label: str | None = None  # 冲突课程时段，如「周一 第3-5节」
 
 
 class ConflictCheckResponse(BaseModel):
     has_conflict: bool
     conflicts: list[ConflictItem]
+
+
+class ConflictParty(BaseModel):
+    """冲突对中的一方课程信息。"""
+
+    course_id: int
+    course_name: str
+    course_code: str
+    teacher_name: str | None = None
+    classroom_name: str | None = None
+    time_label: str
+
+
+class ConflictPair(BaseModel):
+    """一对冲突的两门课程。"""
+
+    a: ConflictParty
+    b: ConflictParty
+    types: list[str]  # 冲突类型：教师/教室
 
 
 class ScheduleAdjustLogRead(BaseModel):

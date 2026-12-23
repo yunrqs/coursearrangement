@@ -1,5 +1,7 @@
 """排课相关路由：触发模拟退火算法、查询课表、方案版本与执行记录。"""
 import json
+import math
+import re
 import time
 import uuid
 from datetime import datetime
@@ -36,6 +38,8 @@ from app.schemas import (
     ConflictCheckRequest,
     ConflictItem,
     ConflictCheckResponse,
+    ConflictParty,
+    ConflictPair,
     ScheduleAdjustLogRead,
 )
 from app.algorithm.scheduler import (
@@ -57,7 +61,56 @@ DEFAULT_RULES = {
     "max_continuous_size": 2,
     "default_max_day_hours": 6,
     "default_max_week_hours": 20,
+    # 学期周数：总学时 ÷ 学期周数 折算每周节数
+    "semester_weeks": 17,
 }
+
+
+def _week_set(raw: str | None) -> set[int] | None:
+    """解析周次字符串为周次集合；空字符串返回 None（表示全部周）。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    weeks: set[int] = set()
+    for part in re.split(r"[,，]", text):
+        m = re.match(r"^(\d+)(?:-(\d+))?(单|双)?$", part.strip())
+        if not m:
+            continue
+        a = int(m.group(1))
+        b = int(m.group(2) or a)
+        parity = m.group(3)
+        for w in range(a, b + 1):
+            if parity == "单" and w % 2 == 0:
+                continue
+            if parity == "双" and w % 2 == 1:
+                continue
+            weeks.add(w)
+    return weeks or None
+
+
+def _weeks_overlap(a: str | None, b: str | None) -> bool:
+    """两个周次字符串是否有交集（空表示全部周，与任何周次都重叠）。"""
+    sa, sb = _week_set(a), _week_set(b)
+    if sa is None or sb is None:
+        return True
+    return bool(sa & sb)
+
+
+def _parse_weeks_plan(raw: str | None) -> list[dict]:
+    """解析课程保存的周次计划 JSON。"""
+    if not raw:
+        return []
+    try:
+        plan = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(plan, list):
+        return []
+    result = []
+    for item in plan:
+        if isinstance(item, dict):
+            result.append({"span": int(item.get("span") or 0), "weeks": item.get("weeks") or ""})
+    return result
 DEFAULT_SWITCHES = {
     "enable_priority": True,
     "enable_continuous": True,
@@ -87,11 +140,22 @@ def _parse_slot_ids(raw: str | None) -> set[int]:
         return set()
 
 
+_WEEK_CN = ["一", "二", "三", "四", "五", "六", "日"]
+
+
+def _day_label(day: int) -> str:
+    return f"周{_WEEK_CN[day - 1]}"
+
+
+def _time_label(day: int, start: int, end: int) -> str:
+    return f"{_day_label(day)} 第{start}-{end}节"
+
+
 def _slots_overlap(day1, start1, end1, day2, start2, end2) -> bool:
-    """两个时间段是否重叠（同一天且节次区间相交）。"""
+    """两个时间段是否重叠（同一天且节次区间相交，节次端点含边界）。"""
     if day1 != day2:
         return False
-    return not (end1 <= start2 or end2 <= start1)
+    return not (end1 < start2 or end2 < start1)
 
 
 def _is_continuous(slots: list[tuple[int, int, int]]) -> bool:
@@ -114,11 +178,22 @@ def _check_conflicts(
     timeslot: TimeSlot,
     classroom: Classroom,
     exclude_item_id: int | None = None,
+    weeks: str | None = None,
 ) -> list[ConflictItem]:
-    """检测把某课程排到某 (时间段, 教室) 是否与其他条目/自身约束冲突。"""
+    """检测把某课程排到某 (时间段, 教室) 是否与其他条目/自身约束冲突。
+
+    只与「同一时间段且周次重叠」的条目比较；排除正在调整的条目本身。
+    """
     conflicts: list[ConflictItem] = []
     cls = db.get(Class, course.class_id)
     teacher = db.get(Teacher, course.teacher_id)
+
+    # 要检测的这条课的上课周次：优先取被调整条目的 weeks
+    target_weeks = weeks
+    if exclude_item_id is not None:
+        own = db.get(ScheduleItem, exclude_item_id)
+        if own is not None:
+            target_weeks = own.weeks
 
     # H4 教室容量
     if cls and classroom.capacity < cls.student_count:
@@ -147,22 +222,41 @@ def _check_conflicts(
     if not timeslot.is_teaching:
         conflicts.append(ConflictItem(type="NOT_TEACHING_SLOT", message="非教学时间片"))
 
-    # H1/H2/H3 与其他条目冲突
+    # H1/H3 与其他条目冲突（同时间段且周次重叠才比较；同班并行选修不算冲突）
     rows = db.execute(
         select(
             ScheduleItem.id,
+            ScheduleItem.course_id,
             Course.teacher_id,
-            Course.class_id,
+            Course.name.label("course_name"),
+            Teacher.name.label("teacher_name"),
             ScheduleItem.classroom_id,
+            Classroom.name.label("classroom_name"),
+            ScheduleItem.weeks,
             TimeSlot.day_of_week,
             TimeSlot.start_period,
             TimeSlot.end_period,
         )
         .join(Course, ScheduleItem.course_id == Course.id)
+        .join(Teacher, Course.teacher_id == Teacher.id)
+        .join(Classroom, ScheduleItem.classroom_id == Classroom.id)
         .join(TimeSlot, ScheduleItem.timeslot_id == TimeSlot.id)
         .where(ScheduleItem.schedule_id == schedule_id)
     ).all()
-    for (item_id, t_id, c_id, room_id, day, start, end) in rows:
+
+    # 课程→选课学生集合（用于学生冲突判定）
+    course_students_map: dict[int, set[int]] = {}
+    plan_course_ids = {r[1] for r in rows}
+    if plan_course_ids:
+        for cid, sid in db.execute(
+            select(StudentEnrollment.course_id, StudentEnrollment.student_id)
+            .where(StudentEnrollment.course_id.in_(plan_course_ids))
+        ).all():
+            course_students_map.setdefault(cid, set()).add(sid)
+
+    for (
+        item_id, item_course_id, t_id, cname, tname, room_id, rname, o_weeks, day, start, end,
+    ) in rows:
         if exclude_item_id is not None and item_id == exclude_item_id:
             continue
         if not _slots_overlap(
@@ -170,34 +264,64 @@ def _check_conflicts(
             day, start, end,
         ):
             continue
+        # 周次不重叠（例如一门课只上前半学期）不算冲突
+        if not _weeks_overlap(target_weeks, o_weeks):
+            continue
+        label = _time_label(day, start, end)
         if t_id == course.teacher_id:
-            conflicts.append(ConflictItem(type="TEACHER_CONFLICT", message="教师时间冲突"))
-        if c_id == course.class_id:
-            conflicts.append(ConflictItem(type="CLASS_CONFLICT", message="班级时间冲突"))
+            conflicts.append(
+                ConflictItem(
+                    type="TEACHER_CONFLICT",
+                    message=f"教师时间冲突：与「{cname}」（{tname}，{label}）冲突",
+                    course_id=None,
+                    course_name=cname,
+                    teacher_name=tname,
+                    classroom_name=rname,
+                    time_label=label,
+                )
+            )
         if room_id == classroom.id:
-            conflicts.append(ConflictItem(type="CLASSROOM_CONFLICT", message="教室已被占用"))
+            conflicts.append(
+                ConflictItem(
+                    type="CLASSROOM_CONFLICT",
+                    message=f"教室已被占用：与「{cname}」（{rname}，{label}）冲突",
+                    course_id=None,
+                    course_name=cname,
+                    teacher_name=tname,
+                    classroom_name=rname,
+                    time_label=label,
+                )
+            )
+        if course_students_map.get(course.id, set()) & course_students_map.get(item_course_id, set()):
+            conflicts.append(
+                ConflictItem(
+                    type="STUDENT_CONFLICT",
+                    message=f"学生时间冲突：与「{cname}」（{tname}，{label}）冲突",
+                    course_id=None,
+                    course_name=cname,
+                    teacher_name=tname,
+                    classroom_name=rname,
+                    time_label=label,
+                )
+            )
 
-    # H7 连堂：改后该课程全部条目需同天连续
+    # H7 连堂：每次课所占时间段的节数必须等于该课程计划的连堂节数
     if course.need_continuous:
-        slot_rows = db.execute(
-            select(
-                ScheduleItem.id,
-                TimeSlot.day_of_week,
-                TimeSlot.start_period,
-                TimeSlot.end_period,
+        allowed: set[int] = set()
+        for p in _parse_weeks_plan(course.weeks_plan):
+            if p.get("span"):
+                allowed.add(int(p["span"]))
+        if not allowed:
+            allowed = {course.continuous_size or 2}
+        span = timeslot.end_period - timeslot.start_period + 1
+        if span not in allowed:
+            need_desc = "、".join(str(x) for x in sorted(allowed))
+            conflicts.append(
+                ConflictItem(
+                    type="CONTINUOUS",
+                    message=f"连堂节数不符：该课程每次课需连续 {need_desc} 节，所选时间段为 {span} 节",
+                )
             )
-            .join(TimeSlot, ScheduleItem.timeslot_id == TimeSlot.id)
-            .where(
-                ScheduleItem.schedule_id == schedule_id,
-                ScheduleItem.course_id == course.id,
-            )
-        ).all()
-        slots = [
-            (d, s, e) for (iid, d, s, e) in slot_rows if iid != exclude_item_id
-        ]
-        slots.append((timeslot.day_of_week, timeslot.start_period, timeslot.end_period))
-        if not _is_continuous(slots):
-            conflicts.append(ConflictItem(type="CONTINUOUS", message="连堂课时未连续/未同一天"))
 
     return conflicts
 
@@ -223,20 +347,92 @@ def generate_schedule(payload: ScheduleGenerateRequest, db: Session = Depends(ge
     teacher_map = {t.id: t for t in db.scalars(select(Teacher)).all()}
     class_map = {c.id: c for c in db.scalars(select(Class)).all()}
 
+    # 排课限制：参与排课的班级必须至少有一名学生，否则不允许排课
+    class_ids = {c.class_id for c in courses}
+    student_counts = dict(
+        db.execute(
+            select(User.class_id, func.count(User.id))
+            .where(User.role == "student", User.class_id.in_(class_ids))
+            .group_by(User.class_id)
+        ).all()
+    )
+    empty_classes = sorted(
+        class_map[cid].name if cid in class_map else f"#{cid}"
+        for cid in class_ids
+        if not student_counts.get(cid)
+    )
+    if empty_classes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"以下班级还没有学生，无法排课：{'、'.join(empty_classes)}。请先在「班级管理 → 学生名单」中分配学生",
+        )
+
     rules = _read_config(db, "rules", DEFAULT_RULES)
     switches = _read_config(db, "switches", DEFAULT_SWITCHES)
+    try:
+        semester_weeks = int(rules.get("semester_weeks") or DEFAULT_RULES["semester_weeks"])
+    except (TypeError, ValueError):
+        semester_weeks = DEFAULT_RULES["semester_weeks"]
+    if semester_weeks < 1:
+        semester_weeks = DEFAULT_RULES["semester_weeks"]
+
+    # 按学生排课：班级内至少有一名学生选了这门课，这门课才参与排课
+    class_students: dict[int, set[int]] = {}
+    for sid, cid in db.execute(
+        select(User.id, User.class_id).where(User.role == "student")
+    ).all():
+        if cid is not None:
+            class_students.setdefault(cid, set()).add(sid)
+
+    course_by_id = {c.id: c for c in courses}
+    course_students: dict[int, set[int]] = {}
+    student_course_order: dict[int, list[int]] = {}
+    for sid, cid in db.execute(
+        select(StudentEnrollment.student_id, StudentEnrollment.course_id)
+    ).all():
+        c = course_by_id.get(cid)
+        if c is None:
+            continue
+        if sid not in class_students.get(c.class_id, set()):
+            continue
+        course_students.setdefault(cid, set()).add(sid)
+        student_course_order.setdefault(sid, []).append(cid)
+
+    participating = [c for c in courses if course_students.get(c.id)]
+    if not participating:
+        raise HTTPException(
+            status_code=400,
+            detail="本班还没有学生选课，无法排课。请先在「本班课表 → 选择我的课」中勾选课程",
+        )
+
+    # 按学生逐个排课：依次遍历学生，把其选中的课程加入排课顺序（同一课程只排一次）
+    ordered_courses: list[Course] = []
+    added: set[int] = set()
+    for sid in sorted(student_course_order):
+        for cid in student_course_order[sid]:
+            if cid in course_by_id and cid not in added and course_students.get(cid):
+                added.add(cid)
+                ordered_courses.append(course_by_id[cid])
+    for c in participating:
+        if c.id not in added:
+            added.add(c.id)
+            ordered_courses.append(c)
 
     alg_courses = []
-    for c in courses:
+    for c in ordered_courses:
         cls = class_map.get(c.class_id)
         teacher = teacher_map.get(c.teacher_id)
+        # 有总学时的课程按「总学时 ÷ 学期周数」折算每周节数（向上取整，至少 1 节）
+        weekly_hours = c.weekly_hours
+        if c.total_hours:
+            weekly_hours = max(1, math.ceil(c.total_hours / semester_weeks))
         alg_courses.append(
             CourseInput(
                 course_id=c.id,
                 teacher_id=c.teacher_id,
                 class_id=c.class_id,
                 student_count=cls.student_count if cls else 0,
-                weekly_hours=c.weekly_hours,
+                weekly_hours=weekly_hours,
                 need_room_type=c.need_room_type,
                 priority_level=c.priority_level,
                 need_continuous=c.need_continuous,
@@ -253,6 +449,9 @@ def generate_schedule(payload: ScheduleGenerateRequest, db: Session = Depends(ge
                 class_forbidden_slots=_parse_slot_ids(cls.forbidden_time_slots if cls else None),
                 campus_id=cls.campus_id if cls else None,
                 college_id=cls.college_id if cls else None,
+                student_ids=course_students.get(c.id, set()),
+                total_hours=c.total_hours,
+                weeks_plan=_parse_weeks_plan(c.weeks_plan),
             )
         )
     alg_rooms = [
@@ -321,6 +520,7 @@ def generate_schedule(payload: ScheduleGenerateRequest, db: Session = Depends(ge
                 course_id=lesson.course_id,
                 timeslot_id=lesson.slot_id,
                 classroom_id=lesson.room_id,
+                weeks=lesson.weeks,
             )
         )
 
@@ -370,6 +570,60 @@ def schedule_summary(schedule_id: int, db: Session = Depends(get_db)):
         except json.JSONDecodeError:
             summary = {}
         duration_ms = run_log.duration_ms
+
+    # 按当前课表条目实时重算冲突课程数（教师/教室/学生时间重叠），与页面标红保持一致
+    rows = db.execute(
+        select(
+            ScheduleItem.course_id,
+            Course.teacher_id,
+            ScheduleItem.classroom_id,
+            ScheduleItem.weeks,
+            TimeSlot.day_of_week,
+            TimeSlot.start_period,
+            TimeSlot.end_period,
+        )
+        .join(Course, Course.id == ScheduleItem.course_id)
+        .join(TimeSlot, TimeSlot.id == ScheduleItem.timeslot_id)
+        .where(ScheduleItem.schedule_id == schedule_id)
+    ).all()
+    items = [dict(r._mapping) for r in rows]
+    course_students_map: dict[int, set[int]] = {}
+    plan_course_ids = {it["course_id"] for it in items}
+    if plan_course_ids:
+        for cid, sid in db.execute(
+            select(StudentEnrollment.course_id, StudentEnrollment.student_id)
+            .where(StudentEnrollment.course_id.in_(plan_course_ids))
+        ).all():
+            course_students_map.setdefault(cid, set()).add(sid)
+    conflict_courses: set[int] = set()
+    for i, a in enumerate(items):
+        for b in items[i + 1 :]:
+            if a["day_of_week"] != b["day_of_week"]:
+                continue
+            if a["start_period"] > b["end_period"] or b["start_period"] > a["end_period"]:
+                continue
+            if not _weeks_overlap(a.get("weeks"), b.get("weeks")):
+                continue
+            if (
+                a["teacher_id"] == b["teacher_id"]
+                or a["classroom_id"] == b["classroom_id"]
+                or (course_students_map.get(a["course_id"], set()) & course_students_map.get(b["course_id"], set()))
+            ):
+                conflict_courses.add(a["course_id"])
+                conflict_courses.add(b["course_id"])
+    summary["conflicts"] = len(conflict_courses)
+    tasks = summary.get("tasks")
+    if tasks:
+        for t in tasks:
+            if t.get("course_id") in conflict_courses and t.get("status") == "SCHEDULED":
+                t["status"] = "CONFLICT"
+        scheduled = sum(1 for t in tasks if t.get("status") == "SCHEDULED")
+        conflicts = sum(1 for t in tasks if t.get("status") == "CONFLICT")
+        total = summary.get("total_tasks") or len(tasks)
+        summary["scheduled"] = scheduled
+        summary["conflicts"] = conflicts
+        summary["unscheduled"] = total - scheduled
+        summary["success_rate"] = round(scheduled / total, 4) if total else 0.0
     return {**summary, "duration_ms": duration_ms}
 
 
@@ -408,15 +662,6 @@ def list_schedule_items(
                 )
             ).all()
         )
-        # 学生还没勾选课程时，退回到他导入的个人课表
-        if not enrolled:
-            personal = db.scalar(
-                select(Schedule)
-                .where(Schedule.owner_user_id == student_id)
-                .order_by(Schedule.created_at.desc())
-            )
-            if personal is not None:
-                schedule = personal
 
     stmt = (
         select(
@@ -427,6 +672,7 @@ def list_schedule_items(
             Course.code.label("course_code"),
             Course.teacher_id,
             Course.class_id,
+            Course.co_teachers,
             Teacher.name.label("teacher_name"),
             Class.name.label("class_name"),
             ScheduleItem.timeslot_id,
@@ -449,33 +695,118 @@ def list_schedule_items(
     rows = db.execute(stmt).all()
     items = [dict(row._mapping) for row in rows]
     for it in items:
+        co = it.pop("co_teachers", None)
+        if co:
+            it["teacher_name"] = f"{it['teacher_name']}、{co}"
         it["conflict"] = False
         it["conflict_types"] = []
 
-    # 同方案内两两比对，标记教师/班级/教室时间重叠的条目
+    # 课程→选课学生集合（用于学生冲突判定：同一学生选的两门课时间重叠）
+    course_students_map: dict[int, set[int]] = {}
+    plan_course_ids = {it["course_id"] for it in items}
+    if plan_course_ids:
+        for cid, sid in db.execute(
+            select(StudentEnrollment.course_id, StudentEnrollment.student_id)
+            .where(StudentEnrollment.course_id.in_(plan_course_ids))
+        ).all():
+            course_students_map.setdefault(cid, set()).add(sid)
+
+    # 同方案内两两比对，标记教师/教室/学生时间重叠的条目（周次不重叠不算冲突）
     for i, a in enumerate(items):
         for b in items[i + 1 :]:
             if a["day_of_week"] != b["day_of_week"]:
                 continue
             if a["start_period"] > b["end_period"] or b["start_period"] > a["end_period"]:
                 continue
+            if not _weeks_overlap(a.get("weeks"), b.get("weeks")):
+                continue
             kinds = []
             if a["teacher_id"] == b["teacher_id"]:
                 kinds.append("教师")
-            if a["class_id"] == b["class_id"]:
-                kinds.append("班级")
             if a["classroom_id"] == b["classroom_id"]:
                 kinds.append("教室")
+            if course_students_map.get(a["course_id"], set()) & course_students_map.get(b["course_id"], set()):
+                kinds.append("学生")
             if kinds:
                 for it in (a, b):
                     it["conflict"] = True
                     it["conflict_types"] = sorted(set(it["conflict_types"]) | set(kinds))
 
-    # 学生维度：只保留该生选课范围内的条目（未选课时上面已切到个人课表）
+    # 学生维度：只保留该生选课范围内的条目
     if enrolled:
         items = [it for it in items if it["course_id"] in enrolled]
 
     return [ScheduleItemDetailRead(**it) for it in items]
+
+
+@router.get("/{schedule_id}/conflicts", response_model=list[ConflictPair])
+def schedule_conflicts(schedule_id: int, db: Session = Depends(get_db)):
+    """返回方案中两两冲突的课程对（同一天时段重叠且同教师或同教室）。"""
+    schedule = db.get(Schedule, schedule_id)
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="排课方案不存在")
+
+    rows = db.execute(
+        select(
+            ScheduleItem.course_id,
+            Course.name.label("course_name"),
+            Course.code.label("course_code"),
+            Course.teacher_id,
+            Teacher.name.label("teacher_name"),
+            ScheduleItem.classroom_id,
+            Classroom.name.label("classroom_name"),
+            ScheduleItem.weeks,
+            TimeSlot.day_of_week,
+            TimeSlot.start_period,
+            TimeSlot.end_period,
+        )
+        .join(Course, ScheduleItem.course_id == Course.id)
+        .join(Teacher, Course.teacher_id == Teacher.id)
+        .join(Classroom, ScheduleItem.classroom_id == Classroom.id)
+        .join(TimeSlot, ScheduleItem.timeslot_id == TimeSlot.id)
+        .where(ScheduleItem.schedule_id == schedule_id)
+    ).all()
+
+    items = [dict(r._mapping) for r in rows]
+    pairs: list[ConflictPair] = []
+    course_students_map: dict[int, set[int]] = {}
+    plan_course_ids = {it["course_id"] for it in items}
+    if plan_course_ids:
+        for cid, sid in db.execute(
+            select(StudentEnrollment.course_id, StudentEnrollment.student_id)
+            .where(StudentEnrollment.course_id.in_(plan_course_ids))
+        ).all():
+            course_students_map.setdefault(cid, set()).add(sid)
+
+    def party(x: dict) -> ConflictParty:
+        return ConflictParty(
+            course_id=x["course_id"],
+            course_name=x["course_name"],
+            course_code=x["course_code"],
+            teacher_name=x["teacher_name"],
+            classroom_name=x["classroom_name"],
+            time_label=_time_label(x["day_of_week"], x["start_period"], x["end_period"]),
+        )
+
+    for i, a in enumerate(items):
+        for b in items[i + 1 :]:
+            if not _slots_overlap(
+                a["day_of_week"], a["start_period"], a["end_period"],
+                b["day_of_week"], b["start_period"], b["end_period"],
+            ):
+                continue
+            if not _weeks_overlap(a.get("weeks"), b.get("weeks")):
+                continue
+            kinds = []
+            if a["teacher_id"] == b["teacher_id"]:
+                kinds.append("教师")
+            if a["classroom_id"] == b["classroom_id"]:
+                kinds.append("教室")
+            if course_students_map.get(a["course_id"], set()) & course_students_map.get(b["course_id"], set()):
+                kinds.append("学生")
+            if kinds:
+                pairs.append(ConflictPair(a=party(a), b=party(b), types=kinds))
+    return pairs
 
 
 @router.put("/{schedule_id}/default", response_model=ScheduleRead)
@@ -517,7 +848,10 @@ def conflict_check(payload: ConflictCheckRequest, db: Session = Depends(get_db))
     classroom = db.get(Classroom, payload.classroom_id)
     if course is None or timeslot is None or classroom is None:
         raise HTTPException(status_code=404, detail="课程/时间段/教室不存在")
-    conflicts = _check_conflicts(db, payload.schedule_id, course, timeslot, classroom)
+    conflicts = _check_conflicts(
+        db, payload.schedule_id, course, timeslot, classroom,
+        exclude_item_id=payload.item_id,
+    )
     return ConflictCheckResponse(has_conflict=bool(conflicts), conflicts=conflicts)
 
 
@@ -550,7 +884,7 @@ def adjust_item(
     conflicts = _check_conflicts(
         db, item.schedule_id, course, timeslot, classroom, exclude_item_id=item.id
     )
-    if conflicts:
+    if conflicts and not payload.force:
         raise HTTPException(status_code=409, detail=[c.model_dump() for c in conflicts])
 
     db.add(

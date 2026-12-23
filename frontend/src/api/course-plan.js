@@ -8,7 +8,7 @@ export const coursePlanApi = {
   update: (id, data) => request.put(`/courses/${id}`, data),
   remove: (id) => request.delete(`/courses/${id}`),
   import: (data) => request.post('/courses/import', data),
-  // 导入教务系统导出的班级课表（.xls/.xlsx），会同时生成配课与导入课表方案
+  // 导入教务系统导出的班级课表（.xls/.xlsx），仅提取课程进入课程计划，不生成课表
   importClassTimetable: (data) => request.post('/courses/import-class-timetable', data),
   template: () => request.get('/courses/template', { responseType: 'blob' }),
   exportExcel: (params) => request.get('/courses/export', { params, responseType: 'blob' })

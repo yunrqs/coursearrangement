@@ -28,6 +28,8 @@ from app.schemas.schedule import (
     ConflictCheckRequest,
     ConflictItem,
     ConflictCheckResponse,
+    ConflictParty,
+    ConflictPair,
     ScheduleAdjustLogRead,
 )
 from app.schemas.timeslot import TimeSlotCreate, TimeSlotRead, TimeSlotUpdate
@@ -76,7 +78,7 @@ __all__ = [
     "ScheduleItemDetailRead", "UnscheduledReason", "ScheduleSummary",
     "ScheduleGenerateResponse", "ScheduleRunLogRead",
     "ScheduleItemAdjustRequest", "EnrollmentSaveRequest", "ConflictCheckRequest", "ConflictItem",
-    "ConflictCheckResponse", "ScheduleAdjustLogRead",
+    "ConflictCheckResponse", "ConflictParty", "ConflictPair", "ScheduleAdjustLogRead",
     "TimeSlotCreate", "TimeSlotRead", "TimeSlotUpdate",
     "CampusCreate", "CampusRead", "CampusUpdate",
     "CollegeCreate", "CollegeRead", "CollegeUpdate",

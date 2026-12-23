@@ -1,4 +1,6 @@
-"""个人课表接口：教师查看本人课表，学生查看个人/本班课表（场景四/六）。"""
+"""个人课表接口：教师查看本人课表，学生查看本班课表（场景四/六）。"""
+import re
+
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -11,8 +13,6 @@ from app.models import (
     Teacher,
     Schedule,
     ScheduleItem,
-    ScheduleAdjustLog,
-    ScheduleRunLog,
     Course,
     Class,
     Classroom,
@@ -31,24 +31,16 @@ def my_schedule(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """学生优先返回自己导入的个人课表，否则返回默认方案：教师看本人，学生看本班。
+    """教师看本人课表，学生看本班课表（只显示自己勾选的课程）。
 
-    可通过 term 指定学期；返回 terms 供前端做学期切换。
+    学生勾选的课程用于排课时确定其课表范围；可通过 term 指定学期。
     """
-    personal = None
-    if current_user.role == "student":
-        personal = db.scalar(
-            select(Schedule)
-            .where(Schedule.owner_user_id == current_user.id)
-            .order_by(Schedule.created_at.desc())
-        )
     default_plan = db.scalar(
         select(Schedule)
         .where(Schedule.is_default.is_(True))
         .order_by(Schedule.created_at.desc())
     )
 
-    # 学生自己勾选的选课优先：有选课记录时不再直接展示个人课表 PDF 的全量数据
     enrolled = (
         _enrolled_course_ids(db, current_user.id)
         if current_user.role == "student"
@@ -56,21 +48,15 @@ def my_schedule(
     )
 
     candidates: list[Schedule] = []
-    # 导入的个人课表最准确，优先展示；没有个人课表时才按选课过滤班级方案
-    if personal is not None:
-        candidates.append(personal)
     if default_plan is not None:
         candidates.append(default_plan)
-    # 学生：再补充「含本班条目」的其他方案（如导入的班级课表），以便按学期查看
+    # 学生：再补充「含本班条目」的其他方案，以便按学期查看
     if current_user.role == "student" and current_user.class_id:
         for s in db.scalars(
             select(Schedule)
             .join(ScheduleItem, ScheduleItem.schedule_id == Schedule.id)
             .join(Course, Course.id == ScheduleItem.course_id)
-            .where(
-                Schedule.owner_user_id.is_(None),
-                Course.class_id == current_user.class_id,
-            )
+            .where(Course.class_id == current_user.class_id)
             .order_by(Schedule.created_at.desc())
             .distinct()
             .limit(20)
@@ -78,7 +64,7 @@ def my_schedule(
             if all(s.id != c.id for c in candidates):
                 candidates.append(s)
     if not candidates:
-        return {"list": [], "terms": [], "term": term or ""}
+        return {"list": [], "terms": [], "term": term or "", "enrolled_count": len(enrolled)}
 
     def build_stmt(schedule: Schedule):
         stmt = _item_stmt().where(ScheduleItem.schedule_id == schedule.id)
@@ -87,14 +73,12 @@ def my_schedule(
         if current_user.role == "teacher":
             teacher = db.scalar(select(Teacher).where(Teacher.user_id == current_user.id))
             stmt = stmt.where(Course.teacher_id == (teacher.id if teacher else -1))
-        elif current_user.role == "student" and schedule.owner_user_id is None:
-            # 班级课表是全班并集，必须按学生自己的选课过滤
+        elif current_user.role == "student":
+            # 班级课表是全班并集，只保留学生勾选的课程
             stmt = stmt.where(Course.class_id == (current_user.class_id or -1))
-            enrolled = _enrolled_course_ids(db, current_user.id)
             stmt = stmt.where(Course.id.in_(enrolled) if enrolled else Course.id == -1)
         return stmt
 
-    # 按优先级取第一个有数据的方案：个人课表 → 默认方案 → 其他含本班条目的方案
     schedule = candidates[0]
     rows = []
     for s in candidates:
@@ -117,19 +101,92 @@ def my_schedule(
             )
             .distinct()
         )
-        if current_user.role == "student" and s.owner_user_id is None:
+        if current_user.role == "student":
             stmt = stmt.where(Course.class_id == (current_user.class_id or -1))
         terms.update(t for t in db.scalars(stmt).all() if t)
 
-    source = "personal" if schedule.owner_user_id else ("teacher" if current_user.role == "teacher" else "class")
+    source = "teacher" if current_user.role == "teacher" else "class"
+
+    item_list = []
+    for row in rows:
+        data = dict(row._mapping)
+        co = data.pop("co_teachers", None)
+        if co:
+            data["teacher_name"] = f"{data['teacher_name']}、{co}"
+        data["conflict"] = False
+        data["conflict_types"] = []
+        item_list.append(data)
+    _mark_conflicts(db, item_list)
+
     return {
-        "list": [ScheduleItemDetailRead(**row._mapping) for row in rows],
+        "list": [ScheduleItemDetailRead(**it) for it in item_list],
         "source": source,
         "schedule_name": schedule.name,
         "terms": sorted(terms, reverse=True),
         "term": term or "",
         "enrolled_count": len(enrolled),
     }
+
+
+def _week_set(raw: str | None) -> set[int] | None:
+    """解析周次字符串为周次集合；空字符串返回 None（表示全部周）。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    weeks: set[int] = set()
+    for part in re.split(r"[,，]", text):
+        m = re.match(r"^(\d+)(?:-(\d+))?(单|双)?$", part.strip())
+        if not m:
+            continue
+        a = int(m.group(1))
+        b = int(m.group(2) or a)
+        parity = m.group(3)
+        for w in range(a, b + 1):
+            if parity == "单" and w % 2 == 0:
+                continue
+            if parity == "双" and w % 2 == 1:
+                continue
+            weeks.add(w)
+    return weeks or None
+
+
+def _weeks_overlap(a: str | None, b: str | None) -> bool:
+    """两个周次字符串是否有交集（空表示全部周）。"""
+    sa, sb = _week_set(a), _week_set(b)
+    if sa is None or sb is None:
+        return True
+    return bool(sa & sb)
+
+
+def _mark_conflicts(db: Session, items: list[dict]) -> None:
+    """按教师/教室/学生时间重叠标记冲突，与「课表可视化」保持一致。"""
+    course_students_map: dict[int, set[int]] = {}
+    course_ids = {it["course_id"] for it in items}
+    if course_ids:
+        for cid, sid in db.execute(
+            select(StudentEnrollment.course_id, StudentEnrollment.student_id)
+            .where(StudentEnrollment.course_id.in_(course_ids))
+        ).all():
+            course_students_map.setdefault(cid, set()).add(sid)
+    for i, a in enumerate(items):
+        for b in items[i + 1 :]:
+            if a["day_of_week"] != b["day_of_week"]:
+                continue
+            if a["start_period"] > b["end_period"] or b["start_period"] > a["end_period"]:
+                continue
+            if not _weeks_overlap(a.get("weeks"), b.get("weeks")):
+                continue
+            kinds = []
+            if a["teacher_id"] == b["teacher_id"]:
+                kinds.append("教师")
+            if a["classroom_id"] == b["classroom_id"]:
+                kinds.append("教室")
+            if course_students_map.get(a["course_id"], set()) & course_students_map.get(b["course_id"], set()):
+                kinds.append("学生")
+            if kinds:
+                for it in (a, b):
+                    it["conflict"] = True
+                    it["conflict_types"] = sorted(set(it["conflict_types"]) | set(kinds))
 
 
 def _item_stmt():
@@ -142,6 +199,7 @@ def _item_stmt():
             Course.code.label("course_code"),
             Course.teacher_id,
             Course.class_id,
+            Course.co_teachers,
             Teacher.name.label("teacher_name"),
             Class.name.label("class_name"),
             ScheduleItem.timeslot_id,
@@ -194,7 +252,7 @@ def my_course_options(
                 "course_id": c.id,
                 "name": c.name,
                 "code": c.code,
-                "teacher_name": teacher_name,
+                "teacher_name": f"{teacher_name}、{c.co_teachers}" if c.co_teachers else teacher_name,
                 "weekly_hours": c.weekly_hours,
                 "term": c.term,
                 "selected": c.id in selected,
@@ -210,7 +268,7 @@ def save_enrollments(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """保存学生自己的选课（整份覆盖，只接受本班配课）。"""
+    """保存学生自己的选课（整份覆盖，只接受本班配课）；排课时按选课结果确定该生课表。"""
     if current_user.role != "student":
         raise HTTPException(status_code=403, detail="仅学生可维护自己的选课")
 
@@ -231,19 +289,8 @@ def save_enrollments(
     for cid in course_ids:
         db.add(StudentEnrollment(student_id=current_user.id, course_id=cid))
 
-    # 手动改选课后，旧的个人课表 PDF 不再作为展示来源，直接覆盖
-    cleared = False
-    for old in db.scalars(
-        select(Schedule).where(Schedule.owner_user_id == current_user.id)
-    ).all():
-        db.execute(delete(ScheduleAdjustLog).where(ScheduleAdjustLog.schedule_id == old.id))
-        db.execute(delete(ScheduleRunLog).where(ScheduleRunLog.schedule_id == old.id))
-        db.execute(delete(ScheduleItem).where(ScheduleItem.schedule_id == old.id))
-        db.delete(old)
-        cleared = True
-
     db.commit()
-    return {"count": len(course_ids), "personal_cleared": cleared}
+    return {"count": len(course_ids)}
 
 
 @router.post("/import-timetable")
@@ -252,7 +299,7 @@ def import_my_timetable(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """学生导入教务系统导出的个人课表 PDF，覆盖其旧的个人课表。"""
+    """学生导入教务系统导出的个人课表 PDF：仅匹配本班课程并同步选课，不生成课表。"""
     if current_user.role != "student":
         raise HTTPException(status_code=403, detail="目前仅支持学生导入个人课表")
     content = file.file.read()

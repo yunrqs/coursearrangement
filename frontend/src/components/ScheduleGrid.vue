@@ -30,7 +30,11 @@
               :rowspan="cellRowspan(w, p)"
               :style="{ height: cellRowspan(w, p) * ROW_HEIGHT + 'px' }"
             >
-              <div v-if="cellContent(w, p)" class="cell-scroll">
+              <div
+                v-if="cellContent(w, p)"
+                class="cell-scroll"
+                :style="{ maxHeight: cellRowspan(w, p) * ROW_HEIGHT + 'px' }"
+              >
                 <div
                   v-for="(it, idx) in cellItems(w, p)"
                   :key="it.id || idx"
@@ -66,7 +70,8 @@ const emit = defineEmits(['cell-click'])
 
 const week = ref(0)
 const ROW_HEIGHT = 68
-const maxWeek = computed(() => Math.max(maxWeekOf(props.items), 20))
+// 学期最多排到第 17 周
+const maxWeek = computed(() => Math.max(maxWeekOf(props.items), 17))
 const visibleItems = computed(() =>
   week.value ? props.items.filter((it) => isActiveInWeek(it, week.value)) : props.items
 )
@@ -267,8 +272,8 @@ function isOccupied(w, p) {
 }
 
 .schedule-cell {
-  flex: 1 1 auto;
-  min-height: 0;
+  /* 少时撑满格子高度；多时保持自然高度不收缩，由 .cell-scroll 纵向滚动 */
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   justify-content: center;

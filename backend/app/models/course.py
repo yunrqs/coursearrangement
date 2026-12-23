@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import String, Integer, ForeignKey, Boolean, DateTime, UniqueConstraint, func
+from sqlalchemy import String, Integer, Text, ForeignKey, Boolean, DateTime, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -18,8 +18,12 @@ class Course(Base):
     name: Mapped[str] = mapped_column(String(50), nullable=False)
     code: Mapped[str] = mapped_column(String(20), unique=True, nullable=False)  # 课程编号
     teacher_id: Mapped[int] = mapped_column(ForeignKey("teachers.id"), nullable=False)
+    co_teachers: Mapped[str | None] = mapped_column(String(100), nullable=True)  # 同堂多教师（顿号分隔，含教师名）
     class_id: Mapped[int] = mapped_column(ForeignKey("classes.id"), nullable=False)
     weekly_hours: Mapped[int] = mapped_column(Integer, nullable=False, default=2)  # 每周学时（需安排的节数）
+    total_hours: Mapped[int | None] = mapped_column(Integer, nullable=True)  # 总学时（学期总量，排课时按周数折算）
+    # 周次计划（JSON）：来自课表导入的每次课节次跨度与上课周次，如 [{"span":2,"weeks":"1-13,15-17"}]
+    weeks_plan: Mapped[str | None] = mapped_column(Text, nullable=True)
     need_room_type: Mapped[str | None] = mapped_column(String(20))  # 需要的教室类型，空则不限制
 
     # 学期隔离（FR-3.3），如 "2025-2026-1"

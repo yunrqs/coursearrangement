@@ -16,6 +16,7 @@ DEFAULT_RULES = {
     "max_continuous_size": 2,
     "default_max_day_hours": 6,
     "default_max_week_hours": 20,
+    "semester_weeks": 17,
 }
 
 DEFAULT_SWITCHES = {

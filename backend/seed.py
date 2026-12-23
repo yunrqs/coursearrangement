@@ -162,8 +162,6 @@ def seed():
                     route_path="/org/college", component_path="org/college", icon="OfficeBuilding", sort_no=1),
             SysMenu(code="org-grade", parent_id=_mid("org"), name="年级管理", type="menu",
                     route_path="/org/grade", component_path="org/grade", icon="Collection", sort_no=4),
-            SysMenu(code="org-class", parent_id=_mid("org"), name="行政班管理", type="menu",
-                    route_path="/org/class", component_path="org/class", icon="Grid", sort_no=5),
             # 基础数据并入组织架构
             SysMenu(code="base-teacher", parent_id=_mid("org"), name="教师管理", type="menu",
                     route_path="/base/teacher", component_path="base/teacher", icon="Avatar", sort_no=6),

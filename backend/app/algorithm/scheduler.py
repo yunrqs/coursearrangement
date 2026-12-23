@@ -7,7 +7,6 @@
 
 硬约束（必须满足，违反即产生冲突代价）：
   H1 教师冲突：同一教师同一时间段至多上一门课；
-  H2 班级冲突：同一班级同一时间段至多上一门课；
   H3 教室冲突：同一教室同一时间段至多被一门课占用；
   H4 教室容量：教室座位数不小于班级人数；
   H5 教室类型：特殊教室（机房、实验室等）类型必须匹配课程需求；
@@ -38,6 +37,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 from dataclasses import dataclass, field
 
 
@@ -73,6 +73,12 @@ class CourseInput:
     teacher_forbidden_slots: set[int] = field(default_factory=set)
     # 班级侧约束
     class_forbidden_slots: set[int] = field(default_factory=set)
+    # 选这门课的学生集合（用于学生冲突判定与按学生排课）
+    student_ids: set[int] = field(default_factory=set)
+    # 总学时（学期总量，排到该学时后不再排这门课）
+    total_hours: int | None = None
+    # 周次计划：来自课表导入的每次课节次跨度与上课周次，如 [{"span": 2, "weeks": "1-13,15-17"}]
+    weeks_plan: list[dict] = field(default_factory=list)
     # 组织归属（用于就近软约束）
     campus_id: int | None = None
     college_id: int | None = None
@@ -100,10 +106,62 @@ class SlotInput:
 
 @dataclass
 class Lesson:
-    """一个课时的排课结果。"""
+    """一个课时的排课结果。weeks 为上课周次（空表示每周都上）。"""
     course_id: int
     slot_id: int
     room_id: int
+    weeks: str | None = None
+
+
+# ------------------------- 周次工具 -------------------------
+
+def parse_weeks(raw: str | None, max_week: int | None = None) -> list[int] | None:
+    """解析周次字符串（如 "1-13,15-17"、"7-9单"）为有序周次列表；空返回 None（全部周）。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    weeks: set[int] = set()
+    for part in re.split(r"[,，]", text):
+        m = re.match(r"^(\d+)(?:-(\d+))?(单|双)?$", part.strip())
+        if not m:
+            continue
+        a = int(m.group(1))
+        b = int(m.group(2) or a)
+        parity = m.group(3)
+        for w in range(a, b + 1):
+            if parity == "单" and w % 2 == 0:
+                continue
+            if parity == "双" and w % 2 == 1:
+                continue
+            if max_week is not None and w > max_week:
+                continue
+            weeks.add(w)
+    return sorted(weeks) if weeks else None
+
+
+def format_weeks(weeks: list[int]) -> str:
+    """把有序周次列表压缩成 "1-5,7-16" 形式。"""
+    if not weeks:
+        return ""
+    parts: list[str] = []
+    start = prev = weeks[0]
+    for w in weeks[1:]:
+        if w == prev + 1:
+            prev = w
+            continue
+        parts.append(str(start) if start == prev else f"{start}-{prev}")
+        start = prev = w
+    parts.append(str(start) if start == prev else f"{start}-{prev}")
+    return ",".join(parts)
+
+
+def weeks_overlap(a: str | None, b: str | None, max_week: int = 17) -> bool:
+    """两个周次字符串是否有交集（空表示全部周）。"""
+    sa = parse_weeks(a, max_week)
+    sb = parse_weeks(b, max_week)
+    if sa is None or sb is None:
+        return True
+    return bool(set(sa) & set(sb))
 
 
 # ------------------------- 排课器 -------------------------
@@ -147,6 +205,13 @@ class SimulatedAnnealingScheduler:
         # 默认日/周课时上限（来自排课规则）
         self._default_max_day_hours = int(self.rules.get("default_max_day_hours", 6))
         self._default_max_week_hours = int(self.rules.get("default_max_week_hours", 20))
+        # 学期周数（最多排到第几周）
+        try:
+            self._semester_weeks = int(self.rules.get("semester_weeks") or 17)
+        except (TypeError, ValueError):
+            self._semester_weeks = 17
+        if self._semester_weeks < 1:
+            self._semester_weeks = 17
         self._allow_weekend = bool(self.rules.get("allow_weekend", False))
 
         # 预检：把「自身约束就无法满足」的课程标记为不可排，并记录原因
@@ -172,7 +237,11 @@ class SimulatedAnnealingScheduler:
                 result[course.course_id] = "NO_SUITABLE_ROOM"
                 continue
             if course.need_continuous:
-                if not self._find_continuous_block(course):
+                spans = {int(p.get("span") or course.continuous_size or 1) for p in (course.weeks_plan or [])}
+                if not spans:
+                    spans = {course.continuous_size or 1}
+                feasible = self._feasible_slots(course)
+                if not any((s.end_period - s.start_period + 1) in spans for s in feasible):
                     result[course.course_id] = "NO_CONTINUOUS_SLOT"
                     continue
             else:
@@ -200,7 +269,7 @@ class SimulatedAnnealingScheduler:
             return False
         return True
 
-    def _feasible_slots(self, course: CourseInput) -> list[SlotInput]:
+    def _feasible_slots(self, course: CourseInput, span: int | None = None) -> list[SlotInput]:
         """返回该课程可用的时间段（仅自身约束，不含与他课冲突）。"""
         result = []
         for s in self.slots:
@@ -209,6 +278,9 @@ class SimulatedAnnealingScheduler:
             if s.slot_id in course.teacher_forbidden_slots:
                 continue
             if s.slot_id in course.class_forbidden_slots:
+                continue
+            # 指定了连堂节数时，时间段跨度必须等于该节数
+            if span is not None and (s.end_period - s.start_period + 1) != span:
                 continue
             if course.need_fixed_time:
                 if s.day_of_week != course.fixed_weekday:
@@ -233,72 +305,104 @@ class SimulatedAnnealingScheduler:
             result.append(r)
         return result
 
-    def _find_continuous_block(self, course: CourseInput) -> list[list[SlotInput]]:
-        """为连堂课程寻找所有可行的连续时间段块。
+    def _session_count(self, course: CourseInput) -> int:
+        """每周需要排的课次数。
 
-        返回若干块，每块要么是「单个时段本身已覆盖 weekly_hours 节」（如 3 节连堂
-        落在 3-5 节的时段），要么是节次首尾相接的多个时段。
+        连堂课程每次课占用 continuous_size 个节次，按 weekly_hours / continuous_size
+        向上取整；非连堂课程每次课 1 节，即 weekly_hours 次。
         """
-        slots = self._feasible_slots(course)
-        need = course.weekly_hours
-        blocks: list[list[SlotInput]] = []
+        if course.need_continuous and course.continuous_size > 0:
+            return max(1, math.ceil(course.weekly_hours / course.continuous_size))
+        return max(1, course.weekly_hours)
 
-        # 情况一：单个时段跨度已满足周节数，直接作为一块
-        exact = [s for s in slots if s.end_period - s.start_period + 1 == need]
-        covered = exact or [s for s in slots if s.end_period - s.start_period + 1 > need]
-        blocks.extend([[s] for s in covered])
+    def _session_plan(self, course: CourseInput) -> list[dict]:
+        """按周次计划与总学时预算生成该课程要排的每次课（span + weeks）。
 
-        # 情况二：多个相邻时段拼成所需节数
-        by_day: dict[int, list[SlotInput]] = {}
-        for s in slots:
-            by_day.setdefault(s.day_of_week, []).append(s)
-
-        for day, day_slots in by_day.items():
-            day_slots.sort(key=lambda s: (s.start_period, s.end_period))
-            for i in range(len(day_slots)):
-                block = [day_slots[i]]
-                for j in range(i + 1, len(day_slots)):
-                    prev = block[-1]
-                    cur = day_slots[j]
-                    if cur.start_period <= prev.end_period:
-                        continue  # 与已选时段重叠，跳过而不是中断
-                    if cur.start_period != prev.end_period + 1:
-                        break
-                    block.append(cur)
-                    if len(block) == need:
-                        break
-                if len(block) == need:
-                    blocks.append(block)
-        return blocks
+        累计学时（节次跨度 × 周数）达到总学时后不再安排更多课次。
+        """
+        all_weeks = list(range(1, self._semester_weeks + 1))
+        budget = course.total_hours or 0
+        acc = 0
+        plan: list[dict] = []
+        entries = course.weeks_plan or []
+        if not entries:
+            # 没有周次计划时兜底：按每周节数折算，默认整学期
+            span = course.continuous_size or 1
+            entries = [
+                {"span": span, "weeks": format_weeks(all_weeks)}
+                for _ in range(self._session_count(course))
+            ]
+        for item in entries:
+            span = int(item.get("span") or course.continuous_size or 1)
+            weeks = parse_weeks(item.get("weeks") or "", self._semester_weeks)
+            if weeks is None:
+                weeks = list(all_weeks)
+            if budget:
+                remaining = budget - acc
+                if remaining < span:
+                    break
+                max_sessions = remaining // span
+                if len(weeks) > max_sessions:
+                    weeks = weeks[:max_sessions]
+            if not weeks:
+                continue
+            plan.append({"span": span, "weeks": format_weeks(weeks)})
+            acc += span * len(weeks)
+        return plan
 
     # ------------------------- 初始解 -------------------------
 
+    def _has_conflict(
+        self, lessons: list[Lesson], course: CourseInput, slot: SlotInput,
+        room: RoomInput, weeks: str | None,
+    ) -> bool:
+        """把课程排到 (slot, room, weeks) 是否会与已排课时冲突（教师/教室/学生/自身重叠）。"""
+        for l in lessons:
+            other = self._course_by_id[l.course_id]
+            s = self._slot_by_id[l.slot_id]
+            if not self._slots_overlap(slot, s):
+                continue
+            if not weeks_overlap(weeks, l.weeks, self._semester_weeks):
+                continue
+            if other.course_id == course.course_id:
+                return True  # 同一门课两次课不能重叠
+            if course.allow_conflict or other.allow_conflict:
+                continue
+            if other.teacher_id == course.teacher_id:
+                return True
+            if l.room_id == room.room_id:
+                return True
+            if course.student_ids and other.student_ids and (course.student_ids & other.student_ids):
+                return True
+        return False
+
     def _build_initial_solution(self) -> list[Lesson]:
+        """按课程顺序（由接口层按学生逐个排序传入）贪心排课，尽量避免冲突。"""
         lessons: list[Lesson] = []
         for course in self._schedulable_courses:
             rooms = self._feasible_rooms(course)
-            room = self.random.choice(rooms)
-            if course.need_continuous:
-                blocks = self._find_continuous_block(course)
-                block = self.random.choice(blocks)
-                for slot in block:
-                    lessons.append(
-                        Lesson(course.course_id, slot.slot_id, room.room_id)
-                    )
-            elif course.need_fixed_time:
-                feasible = self._feasible_slots(course)
-                slot = self.random.choice(feasible)
-                for _ in range(course.weekly_hours):
-                    lessons.append(
-                        Lesson(course.course_id, slot.slot_id, room.room_id)
-                    )
-            else:
-                feasible = self._feasible_slots(course)
-                for _ in range(course.weekly_hours):
-                    slot = self.random.choice(feasible)
-                    lessons.append(
-                        Lesson(course.course_id, slot.slot_id, room.room_id)
-                    )
+            base_slots = self._feasible_slots(course)
+            if not rooms or not base_slots:
+                continue
+            for session in self._session_plan(course):
+                span = session["span"]
+                weeks = session["weeks"]
+                feasible = [s for s in base_slots if (s.end_period - s.start_period + 1) == span]
+                if not feasible:
+                    continue
+                chosen: tuple[SlotInput, RoomInput] | None = None
+                # 穷举可行 (时间段, 教室)，优先选与已排课不冲突的组合
+                for slot in self.random.sample(feasible, len(feasible)):
+                    for room in self.random.sample(rooms, len(rooms)):
+                        if not self._has_conflict(lessons, course, slot, room, weeks):
+                            chosen = (slot, room)
+                            break
+                    if chosen:
+                        break
+                if chosen is None:
+                    chosen = (self.random.choice(feasible), self.random.choice(rooms))
+                slot, room = chosen
+                lessons.append(Lesson(course.course_id, slot.slot_id, room.room_id, weeks))
         return lessons
 
     # ------------------------- 约束判定 -------------------------
@@ -316,7 +420,7 @@ class SimulatedAnnealingScheduler:
 
         n = len(lessons)
 
-        # ---- 硬约束 H1/H2/H3：教师、班级、教室冲突（二次遍历精确归属到课程） ----
+        # ---- 硬约束 H1/H3：教师、教室冲突（二次遍历精确归属到课程） ----
         for i in range(n):
             for j in range(i + 1, n):
                 li, lj = lessons[i], lessons[j]
@@ -328,13 +432,17 @@ class SimulatedAnnealingScheduler:
                 sj = self._slot_by_id[lj.slot_id]
                 if not self._slots_overlap(si, sj):
                     continue
+                # 周次不重叠（例如一门课只上前半学期）不算冲突
+                if not weeks_overlap(li.weeks, lj.weeks, self._semester_weeks):
+                    continue
                 if ci.teacher_id == cj.teacher_id:
                     bump_hard(ci.course_id)
                     bump_hard(cj.course_id)
-                if ci.class_id == cj.class_id:
+                if li.room_id == lj.room_id:
                     bump_hard(ci.course_id)
                     bump_hard(cj.course_id)
-                if li.room_id == lj.room_id:
+                # 学生冲突：同一学生选的两门课时间重叠
+                if ci.student_ids and cj.student_ids and (ci.student_ids & cj.student_ids):
                     bump_hard(ci.course_id)
                     bump_hard(cj.course_id)
 
@@ -380,52 +488,49 @@ class SimulatedAnnealingScheduler:
             if room.capacity - course.student_count > 20:
                 soft += 1
 
-        # ---- 硬约束 H7 连堂：同课程所有课时需同一天且连续 ----
+        # ---- 硬约束 H7 连堂：每次课所占时间段的节数必须等于该课次计划的连堂节数 ----
         if self.switches.get("enable_continuous", True):
-            lessons_by_course: dict[int, list[Lesson]] = {}
             for lesson in lessons:
-                lessons_by_course.setdefault(lesson.course_id, []).append(lesson)
-            for course in self._schedulable_courses:
-                if not course.need_continuous:
+                course = self._course_by_id[lesson.course_id]
+                if not course.need_continuous or course.allow_conflict:
                     continue
-                cls = lessons_by_course.get(course.course_id, [])
-                ordered = sorted(
-                    cls, key=lambda l: (self._slot_by_id[l.slot_id].day_of_week,
-                                        self._slot_by_id[l.slot_id].start_period)
-                )
-                if len(ordered) < 2:
-                    continue
-                days = {self._slot_by_id[l.slot_id].day_of_week for l in ordered}
-                if len(days) != 1:
+                slot = self._slot_by_id[lesson.slot_id]
+                span = slot.end_period - slot.start_period + 1
+                allowed = {
+                    int(p.get("span") or course.continuous_size or 1)
+                    for p in (course.weeks_plan or [])
+                }
+                if not allowed:
+                    allowed = {course.continuous_size}
+                if span not in allowed:
                     bump_hard(course.course_id)
-                    continue
-                for a, b in zip(ordered, ordered[1:]):
-                    sa = self._slot_by_id[a.slot_id]
-                    sb = self._slot_by_id[b.slot_id]
-                    if sb.start_period != sa.end_period + 1:
-                        bump_hard(course.course_id)
-                        break
 
-        # ---- 硬约束 H10 教师日/周课时上限 ----
-        day_count: dict[tuple[int, int], int] = {}
-        week_count: dict[int, int] = {}
+        # ---- 硬约束 H10 教师日/周课时上限（按周计算，只统计该周实际上的课） ----
+        day_count: dict[tuple[int, int, int], int] = {}
+        week_count: dict[tuple[int, int], int] = {}
+        all_weeks = list(range(1, self._semester_weeks + 1))
         for lesson in lessons:
             course = self._course_by_id[lesson.course_id]
             if course.allow_conflict:
                 continue
             slot = self._slot_by_id[lesson.slot_id]
-            day_count[(course.teacher_id, slot.day_of_week)] = (
-                day_count.get((course.teacher_id, slot.day_of_week), 0) + 1
-            )
-            week_count[course.teacher_id] = week_count.get(course.teacher_id, 0) + 1
+            span = slot.end_period - slot.start_period + 1
+            wset = parse_weeks(lesson.weeks, self._semester_weeks) or all_weeks
+            for w in wset:
+                day_count[(course.teacher_id, slot.day_of_week, w)] = (
+                    day_count.get((course.teacher_id, slot.day_of_week, w), 0) + span
+                )
+                week_count[(course.teacher_id, w)] = (
+                    week_count.get((course.teacher_id, w), 0) + span
+                )
         # 记录各教师是否超上限，超了则计到其课程
         day_over: set[int] = set()
-        for (tid, _), cnt in day_count.items():
+        for (tid, _day, _w), cnt in day_count.items():
             limit = self._teacher_day_limit(tid)
             if limit is not None and cnt > limit:
                 day_over.add(tid)
         week_over: set[int] = set()
-        for tid, cnt in week_count.items():
+        for (tid, _w), cnt in week_count.items():
             limit = self._teacher_week_limit(tid)
             if limit is not None and cnt > limit:
                 week_over.add(tid)
@@ -467,10 +572,10 @@ class SimulatedAnnealingScheduler:
 
     @staticmethod
     def _slots_overlap(a: SlotInput, b: SlotInput) -> bool:
-        """两时间段是否重叠：同一天且节次区间相交。"""
+        """两时间段是否重叠：同一天且节次区间相交（节次端点含边界）。"""
         if a.day_of_week != b.day_of_week:
             return False
-        return not (a.end_period <= b.start_period or b.end_period <= a.start_period)
+        return not (a.end_period < b.start_period or b.end_period < a.start_period)
 
     def cost(self, lessons: list[Lesson] | None = None) -> float:
         """计算当前（或指定）解的代价。"""
@@ -487,7 +592,7 @@ class SimulatedAnnealingScheduler:
         - 连堂课程：整体平移（换一个连续块）或换教室；
         - 普通课程：换时间段或换教室（各 50%）。
         """
-        new = [Lesson(l.course_id, l.slot_id, l.room_id) for l in lessons]
+        new = [Lesson(l.course_id, l.slot_id, l.room_id, l.weeks) for l in lessons]
         # 按课程分组课时下标
         idx_by_course: dict[int, list[int]] = {}
         for i, l in enumerate(new):
@@ -511,27 +616,16 @@ class SimulatedAnnealingScheduler:
                 new[i].room_id = self.random.choice(rooms).room_id
             return new
 
-        if course.need_continuous:
-            if self.random.random() < 0.5:
-                blocks = self._find_continuous_block(course)
-                if not blocks:
-                    return new
-                block = self.random.choice(blocks)
-                for i, slot in zip(idxs, block):
-                    new[i].slot_id = slot.slot_id
-            else:
-                rooms = self._feasible_rooms(course)
-                if not rooms:
-                    return new
-                room = self.random.choice(rooms)
-                for i in idxs:
-                    new[i].room_id = room.room_id
-            return new
-
-        # 普通课程
+        # 普通课程与连堂课程：换一次课的时间段或教室
+        # 连堂课程换时间段时，保持与当前课次相同的节次跨度
         idx = self.random.choice(idxs)
         if self.random.random() < 0.5:
-            feasible = self._feasible_slots(course)
+            cur_slot = self._slot_by_id[new[idx].slot_id]
+            cur_span = cur_slot.end_period - cur_slot.start_period + 1
+            feasible = [
+                s for s in self._feasible_slots(course)
+                if (s.end_period - s.start_period + 1) == cur_span
+            ]
             if not feasible:
                 return new
             new[idx].slot_id = self.random.choice(feasible).slot_id
@@ -551,22 +645,23 @@ class SimulatedAnnealingScheduler:
         best = current
         best_cost = current_cost
 
+        iterations = max(1, int(self.max_iterations))
+        min_temp = 1e-3
+        ratio = (min_temp / max(self.initial_temp, 1e-9)) ** (1.0 / iterations)
         temperature = self.initial_temp
-        for _ in range(self.max_iterations):
-            if temperature < 1e-3:
-                break
+        for _ in range(iterations):
             candidate = self._neighbor(current)
             candidate_cost = self.cost(candidate)
             delta = candidate_cost - current_cost
 
-            if delta < 0 or self.random.random() < math.exp(-delta / temperature):
+            if delta < 0 or self.random.random() < math.exp(-delta / max(temperature, 1e-9)):
                 current = candidate
                 current_cost = candidate_cost
                 if current_cost < best_cost:
                     best = current
                     best_cost = current_cost
 
-            temperature *= self.cooling_rate
+            temperature *= ratio
 
         self._lessons = best
         return best

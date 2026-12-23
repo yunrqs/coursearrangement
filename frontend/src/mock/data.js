@@ -48,8 +48,7 @@ export const menus = [
       { id: 31, parentId: 3, name: '校区管理', path: '/org/campus', component: 'org/campus', icon: 'School', type: 2, sort: 1, permission: 'campus:list', visible: true },
       { id: 32, parentId: 3, name: '学院管理', path: '/org/college', component: 'org/college', icon: 'OfficeBuilding', type: 2, sort: 2, permission: '', visible: true },
       { id: 33, parentId: 3, name: '学段管理', path: '/org/stage', component: 'org/stage', icon: 'Connection', type: 2, sort: 3, permission: '', visible: true },
-      { id: 34, parentId: 3, name: '年级管理', path: '/org/grade', component: 'org/grade', icon: 'Collection', type: 2, sort: 4, permission: '', visible: true },
-      { id: 35, parentId: 3, name: '行政班管理', path: '/org/class', component: 'org/class', icon: 'Grid', type: 2, sort: 5, permission: '', visible: true }
+      { id: 34, parentId: 3, name: '年级管理', path: '/org/grade', component: 'org/grade', icon: 'Collection', type: 2, sort: 4, permission: '', visible: true }
     ]
   },
   {

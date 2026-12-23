@@ -28,6 +28,7 @@ npm-debug.log*
 .DS_Store
 Thumbs.db
 .history/
+~$*
 
 # 数据库
 *.sqlite3

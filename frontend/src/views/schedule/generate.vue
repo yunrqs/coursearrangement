@@ -57,6 +57,11 @@
                   <el-tag :type="statusTag(row.status)" size="small">{{ statusText(row.status) }}</el-tag>
                 </template>
               </el-table-column>
+              <el-table-column label="操作" width="100" fixed="right">
+                <template #default="{ row }">
+                  <el-button v-if="row.status === 'CONFLICT'" link type="danger" @click="viewConflicts(row)">查看冲突</el-button>
+                </template>
+              </el-table-column>
             </el-table>
 
             <div style="margin-top: 16px">
@@ -67,6 +72,22 @@
         </el-card>
       </el-col>
     </el-row>
+
+    <el-dialog v-model="conflictDialog" :title="`冲突明细：${conflictCourse}`" width="680px">
+      <el-empty v-if="!conflictRows.length" description="该课程无冲突" />
+      <el-table v-else :data="conflictRows" border stripe size="small" max-height="420">
+        <el-table-column prop="courseName" label="冲突课程" min-width="150" />
+        <el-table-column prop="courseCode" label="编号" width="110" />
+        <el-table-column prop="teacherName" label="教师" width="100" />
+        <el-table-column prop="classroomName" label="教室" min-width="140" />
+        <el-table-column prop="timeLabel" label="时段" width="130" />
+        <el-table-column label="冲突类型" width="130">
+          <template #default="{ row }">
+            <el-tag v-for="t in row.types" :key="t" size="small" type="danger" style="margin-right: 4px">{{ t }}</el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+    </el-dialog>
   </div>
 </template>
 
@@ -84,6 +105,10 @@ const summary = ref(null)
 const taskFilter = ref('ALL')
 const termOptions = ref([])
 const form = reactive({ name: '2025-2026-1 秋季课表', term: '' })
+const scheduleId = ref(null)
+const conflictDialog = ref(false)
+const conflictCourse = ref('')
+const conflictRows = ref([])
 
 async function loadTerms() {
   const courses = toList(await coursePlanApi.list())
@@ -136,12 +161,33 @@ const stat = defineComponent({
   }
 })
 
+async function viewConflicts(task) {
+  if (!scheduleId.value) return
+  const pairs = await scheduleApi.conflicts(scheduleId.value)
+  conflictRows.value = (pairs || [])
+    .filter((p) => p.a.courseId === task.courseId || p.b.courseId === task.courseId)
+    .map((p) => {
+      const other = p.a.courseId === task.courseId ? p.b : p.a
+      return {
+        courseName: other.courseName,
+        courseCode: other.courseCode,
+        teacherName: other.teacherName,
+        classroomName: other.classroomName,
+        timeLabel: other.timeLabel,
+        types: p.types
+      }
+    })
+  conflictCourse.value = task.courseName
+  conflictDialog.value = true
+}
+
 async function generate() {
   if (!form.name) return ElMessage.warning('请输入方案名称')
   running.value = true
   try {
     const data = await scheduleApi.generate({ name: form.name, term: form.term || null })
     summary.value = data.summary
+    scheduleId.value = data.schedule?.id ?? null
     // 把本次生成的方案设为生效方案，课表可视化会直接展示它
     if (data.schedule?.id) await scheduleApi.setDefault(data.schedule.id)
     const s = data.summary || {}

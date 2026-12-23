@@ -87,6 +87,7 @@ class CourseBase(BaseModel):
     teacher_id: int
     class_id: int
     weekly_hours: int = 2
+    total_hours: int | None = None
     need_room_type: str | None = None
     term: str | None = None
     priority_level: int = 0

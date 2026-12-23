@@ -45,6 +45,9 @@
         <el-table-column prop="teacherName" label="任课教师" width="110" />
         <el-table-column prop="className" label="授课班级" width="160" />
         <el-table-column prop="weeklyHours" label="周节数" width="90" />
+        <el-table-column prop="totalHours" label="总学时" width="90">
+          <template #default="{ row }">{{ row.totalHours ?? '-' }}</template>
+        </el-table-column>
         <el-table-column prop="needRoomType" label="场地要求" width="110">
           <template #default="{ row }">{{ row.needRoomType || '不限' }}</template>
         </el-table-column>
@@ -85,6 +88,10 @@
         </el-form-item>
         <el-form-item label="周节数" prop="weeklyHours">
           <el-input-number v-model="form.weeklyHours" :min="1" :max="12" style="width: 100%" />
+        </el-form-item>
+        <el-form-item label="总学时" prop="totalHours">
+          <el-input-number v-model="form.totalHours" :min="1" :max="200" style="width: 100%" />
+          <div class="term-tip">排课时按「总学时 ÷ 学期周数」折算每周节数</div>
         </el-form-item>
         <el-form-item label="场地要求" prop="needRoomType">
           <el-select v-model="form.needRoomType" clearable placeholder="不限制" style="width: 100%">
@@ -154,7 +161,7 @@ const query = reactive({ page: 1, size: 10, term: '', classId: '', teacherId: ''
 
 const emptyForm = () => ({
   term: '2025-2026-1', name: '', code: '', teacherId: null, classId: null,
-  weeklyHours: 2, needRoomType: '', priorityLevel: 0, needContinuous: false, continuousSize: 2,
+  weeklyHours: 2, totalHours: null, needRoomType: '', priorityLevel: 0, needContinuous: false, continuousSize: 2,
   needFixedTime: false, fixedWeekday: null, fixedPeriod: null, needFixedRoom: false, fixedRoomId: null
 })
 const form = reactive(emptyForm())
@@ -230,6 +237,7 @@ async function submit() {
       teacherId: form.teacherId,
       classId: form.classId,
       weeklyHours: form.weeklyHours,
+      totalHours: form.totalHours || null,
       needRoomType: form.needRoomType || null,
       priorityLevel: form.priorityLevel,
       needContinuous: !!form.needContinuous,
@@ -289,7 +297,7 @@ async function handleImport(file) {
   return false
 }
 
-// 导入教务系统导出的班级课表：生成配课 + 一条导入课表方案
+// 导入教务系统导出的班级课表：仅提取课程进入课程计划，不生成课表
 async function importClassTimetable(file) {
   const fd = new FormData()
   fd.append('file', file)
@@ -297,9 +305,9 @@ async function importClassTimetable(file) {
     const data = await coursePlanApi.importClassTimetable(fd)
     const lines = [
       `班级：<b>${data.classCode}</b>　学期：<b>${data.term || '未识别'}</b>`,
-      `解析课程条目：<b>${data.totalEntries}</b> 条，写入课表：<b>${data.itemsCreated}</b> 条`,
-      `新增配课 ${data.coursesCreated}、教师 ${data.teachersCreated}、教室 ${data.classroomsCreated}、时间段 ${data.timeslotsCreated}`,
-      `生成方案：<b>${data.scheduleName}</b>（可在「排课管理 → 课表可视化」中按班级查看）`,
+      `解析课程条目：<b>${data.totalEntries}</b> 条，提取配课：<b>${data.coursesCreated}</b> 门`,
+      `新增教师 ${data.teachersCreated}、教室 ${data.classroomsCreated}、时间段 ${data.timeslotsCreated}`,
+      `课程已进入「课程计划」，请在「排课管理」中点击排课生成课表`,
       data.skipped?.length ? `跳过 ${data.skipped.length} 条（格式无法识别）` : '无跳过条目'
     ]
     ElMessageBox.alert(lines.join('<br/>'), '班级课表导入完成', {

@@ -185,8 +185,8 @@ def import_courses(file: UploadFile = File(...), db: Session = Depends(get_db)):
 def import_class_timetable_api(file: UploadFile = File(...), db: Session = Depends(get_db)):
     """导入教务系统导出的班级课表（.xls/.xlsx）。
 
-    自动补齐班级/教师/教室/时间段，生成配课数据与一条「导入课表」方案；
-    同班同一时段的多门课（学生选课不同）全部保留。
+    自动补齐班级/教师/教室/时间段，仅生成「课程计划」配课数据，不生成排课方案；
+    同班同一时段的多门课（学生选课不同）全部保留，随后在「排课」中触发算法产出课表。
     """
     content = file.file.read()
     try:
