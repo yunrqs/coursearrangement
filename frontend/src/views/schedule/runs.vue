@@ -26,11 +26,11 @@
           <el-table v-loading="logLoading" :data="logPage" border stripe>
             <el-table-column prop="operatorName" label="操作人" width="120" />
             <el-table-column prop="scheduleId" label="方案 ID" width="100" />
-            <el-table-column label="调整前（时间段/教室）" width="200">
-              <template #default="{ row }">#{{ row.beforeTimeslotId ?? '-' }} / #{{ row.beforeClassroomId ?? '-' }}</template>
+            <el-table-column label="调整前（时间段/教室）" width="280">
+              <template #default="{ row }">{{ row.beforeTimeLabel || '-' }} / {{ row.beforeClassroomName || '-' }}</template>
             </el-table-column>
-            <el-table-column label="调整后（时间段/教室）" width="200">
-              <template #default="{ row }">#{{ row.afterTimeslotId ?? '-' }} / #{{ row.afterClassroomId ?? '-' }}</template>
+            <el-table-column label="调整后（时间段/教室）" width="280">
+              <template #default="{ row }">{{ row.afterTimeLabel || '-' }} / {{ row.afterClassroomName || '-' }}</template>
             </el-table-column>
             <el-table-column prop="createdAt" label="时间" width="190" />
           </el-table>

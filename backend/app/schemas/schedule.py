@@ -175,6 +175,10 @@ class ScheduleAdjustLogRead(BaseModel):
     before_classroom_id: int | None
     after_timeslot_id: int | None
     after_classroom_id: int | None
+    before_time_label: str | None = None  # 调整前时间段（如 周一 第1-2节）
+    before_classroom_name: str | None = None  # 调整前教室名
+    after_time_label: str | None = None
+    after_classroom_name: str | None = None
     operator_id: int | None
     operator_name: str | None
     created_at: datetime

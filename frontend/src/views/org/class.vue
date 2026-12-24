@@ -8,8 +8,6 @@
       :fields="fields"
       search-key="班级名称/编号"
       perm="base:class:manage"
-      :row-to-form="rowToForm"
-      :form-to-payload="formToPayload"
       :action-width="220"
     >
       <template #row-actions="{ row }">
@@ -47,35 +45,12 @@ import { ElMessage } from 'element-plus'
 import CrudPage from '@/components/CrudPage.vue'
 import { classApi, collegeApi, gradeApi } from '@/api/org'
 import { userApi } from '@/api/system'
-import { timeslotApi } from '@/api/timeslot'
 import { toList } from '@/api/helper'
 
 const colleges = ref([])
 const tableRef = ref()
 const grades = ref([])
-const timeslots = ref([])
 const mapName = (list, id) => list.value.find((x) => x.id === id)?.name || '-'
-
-const slotsText = (ids) => {
-  if (!Array.isArray(ids) || !ids.length) return '-'
-  const map = new Map(timeslots.value.map((t) => [t.id, `周${'一二三四五六日'[(t.weekday || 1) - 1]}第${t.startPeriod}节`]))
-  return ids.map((id) => map.get(id) || `#${id}`).join('、')
-}
-
-const parseSlots = (raw) => {
-  if (Array.isArray(raw)) return raw
-  try {
-    const v = JSON.parse(raw || '[]')
-    return Array.isArray(v) ? v : []
-  } catch (e) {
-    return []
-  }
-}
-const rowToForm = (row) => ({ ...row, forbiddenTimeSlots: parseSlots(row.forbiddenTimeSlots) })
-const formToPayload = ({ id, forbiddenTimeSlots, ...rest }) => ({
-  ...rest,
-  forbiddenTimeSlots: JSON.stringify(forbiddenTimeSlots || [])
-})
 
 const columns = [
   { prop: 'id', label: 'ID', width: 70 },
@@ -83,15 +58,13 @@ const columns = [
   { prop: 'code', label: '编号', width: 110 },
   { prop: 'studentCount', label: '人数', width: 80 },
   { prop: 'collegeId', label: '学院', formatter: (row) => mapName(colleges, row.collegeId) },
-  { prop: 'gradeId', label: '年级', formatter: (row) => mapName(grades, row.gradeId) },
-  { prop: 'forbiddenTimeSlots', label: '禁排时间', formatter: (row) => slotsText(row.forbiddenTimeSlots) }
+  { prop: 'gradeId', label: '年级', formatter: (row) => mapName(grades, row.gradeId) }
 ]
 const fields = [
   { prop: 'name', label: '班级名称', type: 'input' },
   { prop: 'code', label: '班级编号', type: 'input' },
   { prop: 'collegeId', label: '所属学院', type: 'select', required: false, options: () => colleges.value.map((x) => ({ value: x.id, label: x.name })) },
-  { prop: 'gradeId', label: '所属年级', type: 'select', required: false, options: () => grades.value.map((x) => ({ value: x.id, label: x.name })) },
-  { prop: 'forbiddenTimeSlots', label: '禁排时间', type: 'slots', required: false }
+  { prop: 'gradeId', label: '所属年级', type: 'select', required: false, options: () => grades.value.map((x) => ({ value: x.id, label: x.name })) }
 ]
 
 // ---- 班级学生名单 ----
@@ -123,14 +96,12 @@ async function saveRoster() {
 }
 
 onMounted(async () => {
-  const [co, g, ts] = await Promise.all([
+  const [co, g] = await Promise.all([
     collegeApi.list(),
-    gradeApi.list(),
-    timeslotApi.list()
+    gradeApi.list()
   ])
   colleges.value = toList(co)
   grades.value = toList(g)
-  timeslots.value = toList(ts)
 })
 </script>
 

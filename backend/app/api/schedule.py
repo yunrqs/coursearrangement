@@ -907,19 +907,47 @@ def adjust_item(
     return item
 
 
+def _serialize_adjust_logs(db: Session, logs: list[ScheduleAdjustLog]) -> list[dict]:
+    """把调课日志的时间段/教室 id 解析成可读文本（如 周一 第1-2节 / 教学楼A-101）。"""
+    slot_ids = {i for l in logs for i in (l.before_timeslot_id, l.after_timeslot_id) if i}
+    room_ids = {i for l in logs for i in (l.before_classroom_id, l.after_classroom_id) if i}
+    slots = {
+        s.id: s for s in db.scalars(select(TimeSlot).where(TimeSlot.id.in_(slot_ids))).all()
+    } if slot_ids else {}
+    rooms = {
+        r.id: r for r in db.scalars(select(Classroom).where(Classroom.id.in_(room_ids))).all()
+    } if room_ids else {}
+
+    def _slot_label(sid: int | None) -> str | None:
+        s = slots.get(sid)
+        return _time_label(s.day_of_week, s.start_period, s.end_period) if s else None
+
+    out: list[dict] = []
+    for log in logs:
+        d = ScheduleAdjustLogRead.model_validate(log).model_dump()
+        d["before_time_label"] = _slot_label(log.before_timeslot_id)
+        d["after_time_label"] = _slot_label(log.after_timeslot_id)
+        d["before_classroom_name"] = rooms[log.before_classroom_id].name if log.before_classroom_id in rooms else None
+        d["after_classroom_name"] = rooms[log.after_classroom_id].name if log.after_classroom_id in rooms else None
+        out.append(d)
+    return out
+
+
 @router.get("/adjust-logs", response_model=list[ScheduleAdjustLogRead])
 def list_all_adjust_logs(schedule_id: int | None = None, db: Session = Depends(get_db)):
     """全量调课日志（可按方案过滤），供执行记录页展示。"""
     stmt = select(ScheduleAdjustLog).order_by(ScheduleAdjustLog.created_at.desc())
     if schedule_id is not None:
         stmt = stmt.where(ScheduleAdjustLog.schedule_id == schedule_id)
-    return db.scalars(stmt).all()
+    logs = db.scalars(stmt).all()
+    return _serialize_adjust_logs(db, logs)
 
 
 @router.get("/{schedule_id}/adjust-logs", response_model=list[ScheduleAdjustLogRead])
 def list_adjust_logs(schedule_id: int, db: Session = Depends(get_db)):
-    return db.scalars(
+    logs = db.scalars(
         select(ScheduleAdjustLog)
         .where(ScheduleAdjustLog.schedule_id == schedule_id)
         .order_by(ScheduleAdjustLog.created_at.desc())
     ).all()
+    return _serialize_adjust_logs(db, logs)
